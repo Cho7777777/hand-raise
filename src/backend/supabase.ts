@@ -1,12 +1,15 @@
 import { createClient } from '@supabase/supabase-js'
-import type { GameState, RaiseFailure, RaiseResult } from '../core/game'
+import type { EntryStatus, GameState, RaiseFailure, RaiseResult } from '../core/game'
 import type { AdminFailure, AdminResult, Backend, JoinFailure, JoinResult } from './types'
 
 interface GameRow {
   max_raises: number
   round_id: number
   round_status: string
-  winner_team_id: string | null
+}
+interface RaiseRow {
+  team_id: string
+  status: EntryStatus
   refunded: boolean
 }
 interface TeamRow {
@@ -15,20 +18,26 @@ interface TeamRow {
   used: number
 }
 
-function toState(game: GameRow, teams: TeamRow[]): GameState {
+function toState(game: GameRow, teams: TeamRow[], raises: RaiseRow[]): GameState {
   return {
     maxRaises: game.max_raises,
     round: {
       id: game.round_id,
       status: game.round_status === 'open' ? 'open' : 'closed',
-      winnerTeamId: game.winner_team_id,
-      refunded: game.refunded,
     },
+    entries: raises.map((r) => ({ teamId: r.team_id, status: r.status, refunded: r.refunded })),
     teams: Object.fromEntries(teams.map((t) => [t.id, { name: t.name, used: t.used }])),
   }
 }
 
-const RAISE_FAILURES: RaiseFailure[] = ['no-game', 'no-team', 'closed', 'stale-round', 'no-remaining']
+const RAISE_FAILURES: RaiseFailure[] = [
+  'no-game',
+  'no-team',
+  'closed',
+  'stale-round',
+  'already-raised',
+  'no-remaining',
+]
 const ADMIN_FAILURES: AdminFailure[] = ['bad-pin', 'locked']
 const JOIN_FAILURES: JoinFailure[] = ['empty-name', 'too-many-teams']
 
@@ -73,18 +82,23 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       // 변경 알림이 몰려도 한 번만 다시 읽도록 잠깐 모읍니다. 오래된 응답은 버립니다.
       async function load() {
         const mine = ++seq
-        const [game, teams] = await Promise.all([
+        const [game, teams, raises] = await Promise.all([
           client.from('game').select('*').eq('id', 1).maybeSingle(),
           client.from('teams').select('id,name,used'),
+          client.from('raises').select('team_id,status,refunded').order('id'),
         ])
         if (stopped || mine !== seq) return
-        const failed = Boolean(game.error || teams.error)
+        const failed = Boolean(game.error || teams.error || raises.error)
         if (failed !== !fetchOk) {
           fetchOk = !failed
           emitConnection()
         }
         if (failed) return
-        onState(game.data ? toState(game.data as GameRow, (teams.data ?? []) as TeamRow[]) : null)
+        onState(
+          game.data
+            ? toState(game.data as GameRow, (teams.data ?? []) as TeamRow[], (raises.data ?? []) as RaiseRow[])
+            : null,
+        )
       }
       const scheduleLoad = () => {
         clearTimeout(timer)
@@ -95,6 +109,7 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
         .channel('hand-raise-state')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'game' }, scheduleLoad)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'teams' }, scheduleLoad)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'raises' }, scheduleLoad)
         .subscribe((status) => {
           realtimeOk = status === 'SUBSCRIBED'
           emitConnection()
@@ -133,7 +148,7 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
 
     async raise(teamId, roundId): Promise<RaiseResult> {
       const res = await call('raise_hand', { p_team_id: teamId, p_round_id: roundId })
-      if (res.ok === true) return { ok: true }
+      if (res.ok === true) return { ok: true, answering: res.answering === true }
       return { ok: false, reason: RAISE_FAILURES.find((r) => r === res.reason) ?? 'no-game' }
     },
 
@@ -141,8 +156,10 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       verify: (pin) => adminCall('admin_verify', { p_pin: pin }),
       openRound: (pin) => adminCall('admin_open_round', { p_pin: pin }),
       closeRound: (pin) => adminCall('admin_close_round', { p_pin: pin }),
+      markWrong: (pin) => adminCall('admin_mark_wrong', { p_pin: pin }),
+      markCorrect: (pin) => adminCall('admin_mark_correct', { p_pin: pin }),
       setMaxRaises: (pin, value) => adminCall('admin_set_max_raises', { p_pin: pin, p_value: value }),
-      refundWinner: (pin) => adminCall('admin_refund_winner', { p_pin: pin }),
+      refundTeam: (pin, teamId) => adminCall('admin_refund_team', { p_pin: pin, p_team_id: teamId }),
       removeTeam: (pin, teamId) => adminCall('admin_remove_team', { p_pin: pin, p_team_id: teamId }),
       resetUsage: (pin) => adminCall('admin_reset_usage', { p_pin: pin }),
       resetAll: (pin) => adminCall('admin_reset_all', { p_pin: pin }),

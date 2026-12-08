@@ -3,7 +3,7 @@ import QRCode from 'qrcode'
 import { computed, onMounted, ref } from 'vue'
 import AppSlogan from '../components/AppSlogan.vue'
 import RaiseDots from '../components/RaiseDots.vue'
-import { remainingOf } from '../core/game'
+import { answeringEntry, queuedEntries, remainingOf } from '../core/game'
 import { useGame } from '../useGame'
 
 const { state, loaded, teams, isDemo } = useGame()
@@ -20,16 +20,24 @@ onMounted(async () => {
 })
 
 const round = computed(() => state.value?.round ?? null)
-const winnerName = computed(() => {
-  const id = round.value?.winnerTeamId
-  return id ? state.value?.teams[id]?.name ?? '' : ''
+const nameOf = (teamId: string) => state.value?.teams[teamId]?.name ?? ''
+const answering = computed(() => (state.value ? answeringEntry(state.value) : null))
+const answeringName = computed(() => (answering.value ? nameOf(answering.value.teamId) : ''))
+const correctName = computed(() => {
+  const entry = state.value?.entries.find((e) => e.status === 'correct')
+  return entry ? nameOf(entry.teamId) : ''
 })
+/** 다음 차례로 대기 중인 팀들 (손든 순서). */
+const upcoming = computed(() =>
+  state.value ? queuedEntries(state.value).map((e) => nameOf(e.teamId)) : [],
+)
 const phase = computed(() => {
   const r = round.value
   if (!r || r.id === 0) return 'waiting'
-  if (r.status === 'open') return 'open'
-  return r.winnerTeamId ? 'won' : 'ended'
+  if (r.status === 'open') return answering.value ? 'answering' : 'open'
+  return correctName.value ? 'correct' : 'ended'
 })
+const onPrimary = computed(() => phase.value === 'answering' || phase.value === 'correct')
 const rows = computed(() =>
   teams.value
     .map((t) => ({ ...t, remaining: state.value ? remainingOf(state.value, t.id) : 0 }))
@@ -40,7 +48,7 @@ const rows = computed(() =>
 <template>
   <main class="screen" :class="phase">
     <header>
-      <AppSlogan size="lg" :on-primary="phase === 'won'" />
+      <AppSlogan size="lg" :on-primary="onPrimary" />
       <span v-if="isDemo" class="demo">로컬 데모 모드</span>
     </header>
 
@@ -59,10 +67,21 @@ const rows = computed(() =>
         <h1 class="big">지금 손을 드세요!</h1>
       </template>
 
-      <template v-else-if="phase === 'won'">
-        <p class="kicker">{{ round?.id }}번 문제 · 거수 확정</p>
-        <h1 class="big winner">{{ winnerName }}</h1>
-        <p class="sub">가장 먼저 손들었습니다</p>
+      <template v-else-if="phase === 'answering'">
+        <p class="kicker">{{ round?.id }}번 문제 · 답변할 차례</p>
+        <h1 class="big winner">{{ answeringName }}</h1>
+        <p v-if="upcoming.length" class="next">
+          <span class="next-label">다음 순서</span>
+          <span v-for="(name, i) in upcoming.slice(0, 4)" :key="name" class="next-item">
+            {{ i + 1 }}. {{ name }}
+          </span>
+          <span v-if="upcoming.length > 4" class="next-item">외 {{ upcoming.length - 4 }}팀</span>
+        </p>
+      </template>
+
+      <template v-else-if="phase === 'correct'">
+        <p class="kicker">{{ round?.id }}번 문제 · 정답!</p>
+        <h1 class="big winner">{{ correctName }}</h1>
       </template>
 
       <template v-else>
@@ -72,7 +91,7 @@ const rows = computed(() =>
     </section>
 
     <section v-if="rows.length" class="board">
-      <div v-for="t in rows" :key="t.id" class="row" :class="{ me: t.id === round?.winnerTeamId }">
+      <div v-for="t in rows" :key="t.id" class="row" :class="{ me: t.id === answering?.teamId }">
         <span class="name">{{ t.name }}</span>
         <RaiseDots :remaining="t.remaining" :max="state?.maxRaises ?? 0" />
         <span class="count">{{ t.remaining }}</span>
@@ -94,7 +113,8 @@ const rows = computed(() =>
 .screen.open {
   background: var(--primary-soft);
 }
-.screen.won {
+.screen.answering,
+.screen.correct {
   background: var(--primary);
   color: #fff;
 }
@@ -126,7 +146,8 @@ header {
   font-weight: 700;
   color: var(--primary-strong);
 }
-.won .kicker {
+.answering .kicker,
+.correct .kicker {
   color: rgba(255, 255, 255, 0.85);
 }
 h1 {
@@ -143,9 +164,23 @@ h1 {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-.sub {
-  font-size: clamp(22px, 3vw, 40px);
+.next {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 8px;
+  font-size: clamp(18px, 2.4vw, 32px);
   font-weight: 700;
+}
+.next-label {
+  opacity: 0.8;
+}
+.next-item {
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .qr-wrap {

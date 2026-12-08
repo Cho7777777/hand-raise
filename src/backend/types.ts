@@ -24,8 +24,12 @@ export interface Backend {
     verify(pin: string): Promise<AdminResult>
     openRound(pin: string): Promise<AdminResult>
     closeRound(pin: string): Promise<AdminResult>
+    /** 오답: 답변 중인 팀을 오답 처리하고 다음 순서 팀을 올립니다. */
+    markWrong(pin: string): Promise<AdminResult>
+    /** 정답: 답변 중인 팀을 정답 처리하고 라운드를 마칩니다. */
+    markCorrect(pin: string): Promise<AdminResult>
     setMaxRaises(pin: string, value: number): Promise<AdminResult>
-    refundWinner(pin: string): Promise<AdminResult>
+    refundTeam(pin: string, teamId: string): Promise<AdminResult>
     removeTeam(pin: string, teamId: string): Promise<AdminResult>
     resetUsage(pin: string): Promise<AdminResult>
     resetAll(pin: string): Promise<AdminResult>

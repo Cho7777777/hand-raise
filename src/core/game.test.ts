@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  answeringEntry,
   closeRound,
   createInitialState,
   joinTeam,
+  markCorrect,
+  markWrong,
   normalizeGame,
   openRound,
+  queuePosition,
   raise,
-  refundWinner,
+  refundTeam,
   remainingOf,
   removeTeam,
   resetUsage,
@@ -15,7 +19,7 @@ import {
   type GameState,
 } from './game'
 
-function setup(maxRaises = 2, names = ['A팀', 'B팀']): { state: GameState; ids: string[] } {
+function setup(maxRaises = 2, names = ['A팀', 'B팀', 'C팀']): { state: GameState; ids: string[] } {
   let state = createInitialState(maxRaises)
   const ids: string[] = []
   for (const name of names) {
@@ -24,6 +28,13 @@ function setup(maxRaises = 2, names = ['A팀', 'B팀']): { state: GameState; ids
     ids.push(joined.teamId!)
   }
   return { state, ids }
+}
+
+/** 라운드를 열고 주어진 순서대로 손든 상태를 만듭니다. */
+function raised(state: GameState, ids: string[]): GameState {
+  let s = openRound(state)
+  for (const id of ids) s = raise(s, id, s.round.id).state
+  return s
 }
 
 describe('팀 참가', () => {
@@ -41,18 +52,23 @@ describe('팀 참가', () => {
   })
 })
 
-describe('거수', () => {
-  it('열린 라운드의 첫 거수만 성공하고 라운드가 닫히며 1회 차감된다', () => {
+describe('거수와 순서', () => {
+  it('첫 팀은 답변 중이 되어 1회 차감되고, 이후 팀은 손든 순서대로 대기한다', () => {
     const { state: s0, ids } = setup()
-    const s1 = openRound(s0)
-    const first = raise(s1, ids[0], s1.round.id)
-    expect(first.result).toEqual({ ok: true })
-    expect(first.state.round).toMatchObject({ status: 'closed', winnerTeamId: ids[0] })
-    expect(remainingOf(first.state, ids[0])).toBe(1)
+    const s = raised(s0, [ids[1], ids[0], ids[2]])
+    expect(answeringEntry(s)?.teamId).toBe(ids[1])
+    expect(s.round.status).toBe('open') // 첫 거수 뒤에도 라운드는 열려 있어 줄이 만들어진다
+    expect(remainingOf(s, ids[1])).toBe(1)
+    expect(remainingOf(s, ids[0])).toBe(2) // 대기 중인 팀은 아직 차감되지 않는다
+    expect(queuePosition(s, ids[0])).toBe(1)
+    expect(queuePosition(s, ids[2])).toBe(2)
+    expect(queuePosition(s, ids[1])).toBeNull()
+  })
 
-    const second = raise(first.state, ids[1], s1.round.id)
-    expect(second.result).toEqual({ ok: false, reason: 'closed' })
-    expect(remainingOf(second.state, ids[1])).toBe(2)
+  it('라운드당 팀별 한 번만 손들 수 있다', () => {
+    const { state: s0, ids } = setup()
+    const s = raised(s0, [ids[0]])
+    expect(raise(s, ids[0], s.round.id).result).toEqual({ ok: false, reason: 'already-raised' })
   })
 
   it('닫힌 라운드·지난 라운드·없는 팀·횟수 소진은 실패한다', () => {
@@ -63,31 +79,78 @@ describe('거수', () => {
     expect(raise(s1, ids[0], 99).result).toEqual({ ok: false, reason: 'stale-round' })
     expect(raise(s1, 'nobody', s1.round.id).result).toEqual({ ok: false, reason: 'no-team' })
 
-    const won = raise(s1, ids[0], s1.round.id).state
-    const s2 = openRound(won)
+    const answered = markCorrect(raised(s0, [ids[0]]))
+    const s2 = openRound(answered)
     expect(raise(s2, ids[0], s2.round.id).result).toEqual({ ok: false, reason: 'no-remaining' })
-    expect(raise(s2, ids[1], s2.round.id).result).toEqual({ ok: true })
+    expect(raise(s2, ids[1], s2.round.id).result).toEqual({ ok: true, answering: true })
   })
 
   it('입력 상태를 변경하지 않는다', () => {
     const { state: s0, ids } = setup()
-    const s1 = openRound(s0)
+    const s1 = raised(s0, [ids[0]])
     const snapshot = JSON.stringify(s1)
-    raise(s1, ids[0], s1.round.id)
+    raise(s1, ids[1], s1.round.id)
+    markWrong(s1)
     expect(JSON.stringify(s1)).toBe(snapshot)
+  })
+})
+
+describe('오답·정답', () => {
+  it('오답이면 다음 순서 팀이 답변 중이 되고 그때 차감된다', () => {
+    const { state: s0, ids } = setup()
+    let s = raised(s0, [ids[0], ids[1], ids[2]])
+    s = markWrong(s)
+    expect(s.entries.map((e) => e.status)).toEqual(['wrong', 'answering', 'queued'])
+    expect(remainingOf(s, ids[0])).toBe(1) // 오답이어도 차감은 유지
+    expect(remainingOf(s, ids[1])).toBe(1)
+    expect(remainingOf(s, ids[2])).toBe(2)
+    expect(queuePosition(s, ids[2])).toBe(1)
+  })
+
+  it('마지막 팀까지 오답이면 답변 중인 팀이 없어지고, 라운드가 열려 있으면 새로 손들 수 있다', () => {
+    const { state: s0, ids } = setup()
+    let s = raised(s0, [ids[0]])
+    s = markWrong(s)
+    expect(answeringEntry(s)).toBeNull()
+    expect(s.round.status).toBe('open')
+    const next = raise(s, ids[1], s.round.id)
+    expect(next.result).toEqual({ ok: true, answering: true })
+    // 이미 오답 처리된 팀은 같은 라운드에서 다시 손들 수 없다
+    expect(raise(s, ids[0], s.round.id).result).toEqual({ ok: false, reason: 'already-raised' })
+  })
+
+  it('정답이면 라운드가 끝나고 대기 중이던 팀은 차감되지 않는다', () => {
+    const { state: s0, ids } = setup()
+    const s = markCorrect(raised(s0, [ids[0], ids[1]]))
+    expect(s.round.status).toBe('closed')
+    expect(s.entries.map((e) => e.status)).toEqual(['correct', 'queued'])
+    expect(remainingOf(s, ids[1])).toBe(2)
+  })
+
+  it('대기 중 총 횟수가 줄어 횟수가 없어진 팀은 건너뛰고 다음 팀을 올린다', () => {
+    const { state: s0, ids } = setup(1)
+    let s = raised(s0, [ids[0], ids[1], ids[2]])
+    // B 는 아직 대기 중(차감 전). 총 횟수를 0 으로 줄이면 아무도 더 답변할 수 없다.
+    s = setMaxRaises(s, 0)
+    s = markWrong(s)
+    expect(s.entries.map((e) => e.status)).toEqual(['wrong', 'skipped', 'skipped'])
+    expect(answeringEntry(s)).toBeNull()
+  })
+
+  it('답변 중인 팀이 없으면 오답·정답은 아무 일도 하지 않는다', () => {
+    const { state: s0 } = setup()
+    const s = openRound(s0)
+    expect(markWrong(s)).toBe(s)
+    expect(markCorrect(s)).toBe(s)
   })
 })
 
 describe('횟수 조정', () => {
   it('총 횟수를 바꿔도 이미 쓴 횟수는 유지되고 남은 횟수만 다시 계산된다', () => {
     const { state: s0, ids } = setup(5)
-    let s = openRound(s0)
-    s = raise(s, ids[0], s.round.id).state
-    s = openRound(s)
-    s = raise(s, ids[0], s.round.id).state
-    s = openRound(s)
-    s = raise(s, ids[0], s.round.id).state // used = 3
-    expect(remainingOf(s, ids[0])).toBe(2)
+    let s = s0
+    for (let i = 0; i < 3; i++) s = markCorrect(raised(s, [ids[0]]))
+    expect(s.teams[ids[0]].used).toBe(3)
 
     expect(remainingOf(setMaxRaises(s, 3), ids[0])).toBe(0)
     expect(remainingOf(setMaxRaises(s, 2), ids[0])).toBe(0) // 음수가 되지 않는다
@@ -103,39 +166,49 @@ describe('횟수 조정', () => {
     expect(setMaxRaises(s, Number.NaN).maxRaises).toBe(3)
   })
 
-  it('우승 팀 횟수 복구는 라운드당 한 번만 된다', () => {
+  it('차감된 팀의 횟수 복구는 팀·라운드당 한 번만 되고 대기 중인 팀에는 적용되지 않는다', () => {
     const { state: s0, ids } = setup()
-    let s = openRound(s0)
-    s = raise(s, ids[0], s.round.id).state
-    s = refundWinner(s)
+    let s = raised(s0, [ids[0], ids[1]])
+    expect(refundTeam(s, ids[1])).toBe(s) // 대기 중(차감 없음)
+    s = refundTeam(s, ids[0])
     expect(remainingOf(s, ids[0])).toBe(2)
-    expect(refundWinner(s)).toBe(s)
+    expect(refundTeam(s, ids[0])).toBe(s)
   })
 })
 
 describe('관리', () => {
-  it('열린 라운드를 닫을 수 있다', () => {
-    const s = closeRound(openRound(setup().state))
+  it('열린 라운드를 닫을 수 있고 새 라운드를 열면 줄이 비워진다', () => {
+    const { state: s0, ids } = setup()
+    let s = closeRound(raised(s0, [ids[0]]))
     expect(s.round.status).toBe('closed')
+    s = openRound(s)
+    expect(s.entries).toEqual([])
+    expect(s.round.id).toBe(2)
   })
 
-  it('우승 팀을 삭제하면 우승 기록도 비워진다', () => {
+  it('답변 중인 팀을 삭제하면 다음 순서 팀이 올라온다', () => {
     const { state: s0, ids } = setup()
-    let s = openRound(s0)
-    s = raise(s, ids[0], s.round.id).state
+    let s = raised(s0, [ids[0], ids[1]])
     s = removeTeam(s, ids[0])
     expect(s.teams[ids[0]]).toBeUndefined()
-    expect(s.round.winnerTeamId).toBeNull()
+    expect(answeringEntry(s)?.teamId).toBe(ids[1])
+    expect(remainingOf(s, ids[1])).toBe(1)
   })
 
-  it('횟수 초기화는 팀을 남기고 사용량과 라운드만 되돌린다', () => {
+  it('대기 중인 팀을 삭제하면 줄에서만 빠진다', () => {
     const { state: s0, ids } = setup()
-    let s = openRound(s0)
-    s = raise(s, ids[0], s.round.id).state
-    s = resetUsage(s)
-    expect(Object.keys(s.teams)).toHaveLength(2)
+    const s = removeTeam(raised(s0, [ids[0], ids[1], ids[2]]), ids[1])
+    expect(queuePosition(s, ids[2])).toBe(1)
+    expect(answeringEntry(s)?.teamId).toBe(ids[0])
+  })
+
+  it('횟수 초기화는 팀을 남기고 사용량·라운드·줄을 되돌린다', () => {
+    const { state: s0, ids } = setup()
+    const s = resetUsage(raised(s0, [ids[0], ids[1]]))
+    expect(Object.keys(s.teams)).toHaveLength(3)
     expect(remainingOf(s, ids[0])).toBe(2)
     expect(s.round.id).toBe(0)
+    expect(s.entries).toEqual([])
   })
 })
 
@@ -144,7 +217,18 @@ describe('DB 값 보정', () => {
     expect(normalizeGame(null)).toBeNull()
     const n = normalizeGame({ maxRaises: 4, round: { id: 2, status: 'open' } })!
     expect(n.teams).toEqual({})
-    expect(n.round).toEqual({ id: 2, status: 'open', winnerTeamId: null, refunded: false })
+    expect(n.entries).toEqual([])
+    expect(n.round).toEqual({ id: 2, status: 'open' })
     expect(n.maxRaises).toBe(4)
+  })
+
+  it('알 수 없는 건 상태는 대기로 보정하고 잘못된 건은 버린다', () => {
+    const n = normalizeGame({
+      entries: [{ teamId: 'a', status: '???' }, { nope: 1 }, { teamId: 'b', status: 'wrong', refunded: true }],
+    })!
+    expect(n.entries).toEqual([
+      { teamId: 'a', status: 'queued', refunded: false },
+      { teamId: 'b', status: 'wrong', refunded: true },
+    ])
   })
 })

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import type { AdminResult } from '../backend'
 import AppSlogan from '../components/AppSlogan.vue'
-import { MAX_RAISES_LIMIT, remainingOf } from '../core/game'
+import { answeringEntry, MAX_RAISES_LIMIT, remainingOf, type EntryStatus } from '../core/game'
 import { useGame } from '../useGame'
 
 const game = useGame()
@@ -53,9 +53,33 @@ async function run(action: Promise<AdminResult>) {
 
 const round = computed(() => state.value?.round ?? null)
 const isOpen = computed(() => round.value?.status === 'open')
-const winner = computed(() => {
-  const id = round.value?.winnerTeamId
-  return id ? state.value?.teams[id] ?? null : null
+const nameOf = (teamId: string) => state.value?.teams[teamId]?.name ?? ''
+const answering = computed(() => (state.value ? answeringEntry(state.value) : null))
+const answeringName = computed(() => (answering.value ? nameOf(answering.value.teamId) : ''))
+const correctEntry = computed(() => state.value?.entries.find((e) => e.status === 'correct') ?? null)
+
+const ENTRY_LABEL: Record<EntryStatus, string> = {
+  answering: '답변 중',
+  queued: '대기',
+  wrong: '오답',
+  correct: '정답',
+  skipped: '건너뜀',
+}
+/** 손든 순서 목록. 차감이 일어난 건(답변 중·오답·정답)만 횟수를 복구할 수 있습니다. */
+const order = computed(() => {
+  let wait = 0
+  return (state.value?.entries ?? []).map((e, index) => {
+    if (e.status === 'queued') wait += 1
+    return {
+      teamId: e.teamId,
+      name: nameOf(e.teamId),
+      status: e.status,
+      index: index + 1,
+      label: e.status === 'queued' ? `${wait}번째 대기` : ENTRY_LABEL[e.status],
+      canRefund: e.status === 'answering' || e.status === 'wrong' || e.status === 'correct',
+      refunded: e.refunded,
+    }
+  })
 })
 const rows = computed(() =>
   teams.value
@@ -73,6 +97,13 @@ function changeMax(next: number) {
 function applyMaxInput() {
   if (maxInput.value !== null && Number.isFinite(maxInput.value)) changeMax(maxInput.value)
   maxInput.value = null
+}
+
+/** 진행 중인 줄이 있는 상태에서 다음 문제를 열면 줄이 지워지므로 실수로 누르지 않도록 한 번 확인합니다. */
+function openNext() {
+  const inProgress = isOpen.value && order.value.length > 0
+  if (inProgress && !confirm('진행 중인 문제가 있어요. 지금의 답변 순서가 지워지고 다음 문제가 시작돼요. 계속할까요?')) return
+  void run(game.openRound())
 }
 
 function confirmThen(message: string, action: () => Promise<AdminResult>) {
@@ -119,28 +150,46 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
           </span>
         </div>
 
-        <div v-if="winner" class="winner">
-          <span class="muted">직전 거수 확정</span>
-          <strong>{{ winner.name }}</strong>
-          <button
-            class="btn ghost small"
-            type="button"
-            :disabled="round?.refunded"
-            @click="run(game.refundWinner())"
-          >
-            {{ round?.refunded ? '복구 완료' : '횟수 1회 복구' }}
-          </button>
+        <!-- 답변 중인 팀과 정답·오답 처리 -->
+        <div v-if="isOpen && answering" class="now">
+          <span class="muted">지금 답변할 팀</span>
+          <strong>{{ answeringName }}</strong>
+          <div class="actions">
+            <button class="btn" type="button" @click="run(game.markCorrect())">정답 · 라운드 종료</button>
+            <button class="btn danger" type="button" @click="run(game.markWrong())">오답 · 다음 팀</button>
+          </div>
         </div>
+        <p v-else-if="isOpen" class="muted waiting">
+          아직 손든 팀이 없어요. 오답으로 모두 넘어간 경우에도 다시 손들 수 있어요.
+        </p>
+        <p v-else-if="correctEntry" class="muted waiting">정답 팀: {{ nameOf(correctEntry.teamId) }}</p>
+
+        <ol v-if="order.length" class="order">
+          <li v-for="o in order" :key="o.teamId" :class="o.status">
+            <span class="no">{{ o.index }}</span>
+            <span class="name">{{ o.name }}</span>
+            <span class="tag">{{ o.label }}</span>
+            <button
+              v-if="o.canRefund"
+              class="btn ghost small"
+              type="button"
+              :disabled="o.refunded"
+              @click="run(game.refundTeam(o.teamId))"
+            >
+              {{ o.refunded ? '복구됨' : '횟수 복구' }}
+            </button>
+          </li>
+        </ol>
 
         <div class="actions">
-          <button class="btn" type="button" @click="run(game.openRound())">
+          <button class="btn" type="button" @click="openNext()">
             {{ (round?.id ?? 0) + 1 }}번 문제 열기
           </button>
           <button class="btn ghost" type="button" :disabled="!isOpen" @click="run(game.closeRound())">
             마감
           </button>
         </div>
-        <p class="muted">문제를 열면 거수가 시작되고, 첫 거수가 확정되면 자동으로 마감돼요.</p>
+        <p class="muted">문제를 열면 거수가 시작돼요. 손든 순서대로 줄이 만들어지고, 첫 팀부터 답변해요. 정답이면 종료, 오답이면 다음 팀으로 넘어가요.</p>
       </section>
 
       <!-- 횟수 -->
@@ -180,7 +229,7 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
         </div>
         <p v-if="!rows.length" class="muted">아직 입장한 팀이 없어요.</p>
         <ul v-else class="teams">
-          <li v-for="t in rows" :key="t.id" :class="{ won: t.id === round?.winnerTeamId }">
+          <li v-for="t in rows" :key="t.id" :class="{ won: t.id === answering?.teamId }">
             <span class="name">{{ t.name }}</span>
             <span class="muted">사용 {{ t.used }}</span>
             <strong class="left">남음 {{ t.remaining }}</strong>
@@ -300,21 +349,80 @@ h2 {
   color: #fff;
 }
 
-.winner {
+.now {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 14px;
   border-radius: 14px;
   background: var(--primary-faint);
+  box-shadow: inset 0 0 0 2px var(--primary);
 }
-.winner strong {
-  flex: 1;
-  font-size: 18px;
-  color: var(--primary-strong);
-  overflow: hidden;
-  text-overflow: ellipsis;
+.now .actions .btn {
+  padding: 0 8px;
+  font-size: 14px;
   white-space: nowrap;
+}
+.now strong {
+  font-size: 24px;
+  color: var(--primary-strong);
+  overflow-wrap: anywhere;
+}
+.waiting {
+  padding: 4px 2px;
+}
+
+.order {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.order li {
+  display: grid;
+  grid-template-columns: 24px 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--primary-faint);
+}
+.order li.answering {
+  background: var(--primary-soft);
+}
+.order li.wrong,
+.order li.skipped {
+  opacity: 0.6;
+}
+.order .no {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.order .tag {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--primary-strong);
+}
+.order li.wrong .tag {
+  color: var(--danger);
+}
+.order li.queued .tag {
+  color: var(--warn);
+}
+.order li.correct .tag {
+  color: var(--success);
+}
+.order li.skipped .tag {
+  color: var(--ink-sub);
 }
 
 .actions {

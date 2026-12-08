@@ -11,6 +11,7 @@
   --card: #ffffff;
   --success: #12a46b;
   --danger: #e5484d;
+  --warn: #d97706;
   --radius: 20px;
   --shadow: 0 8px 28px rgba(94, 99, 248, 0.14);
 
@@ -98,6 +99,9 @@ button:disabled {
 .btn.danger {
   background: #fdebec;
   color: var(--danger);
+}
+.btn.danger:hover:not(:disabled) {
+  background: #fbd9db;
 }
 .btn.small {
   height: 38px;

@@ -2,7 +2,15 @@
 import { computed, ref, watch } from 'vue'
 import AppSlogan from '../components/AppSlogan.vue'
 import RaiseDots from '../components/RaiseDots.vue'
-import { MAX_TEAM_NAME_LENGTH, remainingOf, type RaiseFailure } from '../core/game'
+import {
+  answeringEntry,
+  entryOf,
+  MAX_TEAM_NAME_LENGTH,
+  queuePosition,
+  remainingOf,
+  type EntryStatus,
+  type RaiseFailure,
+} from '../core/game'
 import { useGame } from '../useGame'
 
 const STORAGE_KEY = 'hand-raise:team-id'
@@ -40,17 +48,57 @@ const myTeam = computed(() => (myId.value ? state.value?.teams[myId.value] ?? nu
 const remaining = computed(() => (state.value && myId.value ? remainingOf(state.value, myId.value) : 0))
 const round = computed(() => state.value?.round ?? null)
 
-type Phase = 'waiting' | 'open' | 'won' | 'lost' | 'ended'
+const myEntry = computed(() => (state.value && myId.value ? entryOf(state.value, myId.value) : null))
+const current = computed(() => (state.value ? answeringEntry(state.value) : null))
+const nameOf = (teamId: string) => state.value?.teams[teamId]?.name ?? ''
+const currentName = computed(() => (current.value ? nameOf(current.value.teamId) : ''))
+const myPosition = computed(() => (state.value && myId.value ? queuePosition(state.value, myId.value) : null))
+const queuedCount = computed(() => state.value?.entries.filter((e) => e.status === 'queued').length ?? 0)
+const correctEntry = computed(() => state.value?.entries.find((e) => e.status === 'correct') ?? null)
+
+type Phase =
+  | 'waiting' // 아직 문제가 열리지 않음
+  | 'open' // 열림, 내가 아직 안 손듦
+  | 'answering' // 내가 답변 중
+  | 'queued' // 내가 대기 중
+  | 'wrong' // 내가 오답 처리됨
+  | 'skipped' // 대기하다 횟수가 없어 건너뜀
+  | 'correct' // 내 팀이 정답
+  | 'ended' // 마감 (내 팀은 정답이 아님)
 const phase = computed<Phase>(() => {
   const r = round.value
   if (!r || r.id === 0) return 'waiting'
-  if (r.status === 'open') return 'open'
-  if (!r.winnerTeamId) return 'ended'
-  return r.winnerTeamId === myId.value ? 'won' : 'lost'
+  const mine = myEntry.value?.status
+  if (mine === 'correct') return 'correct'
+  if (r.status === 'closed') return 'ended'
+  if (mine === 'answering') return 'answering'
+  if (mine === 'queued') return 'queued'
+  if (mine === 'wrong') return 'wrong'
+  if (mine === 'skipped') return 'skipped'
+  return 'open'
 })
-const winnerName = computed(() => {
-  const id = round.value?.winnerTeamId
-  return id ? state.value?.teams[id]?.name ?? '' : ''
+
+const ENTRY_LABEL: Record<EntryStatus, string> = {
+  answering: '답변 중',
+  queued: '대기',
+  wrong: '오답',
+  correct: '정답',
+  skipped: '건너뜀',
+}
+/** 손든 순서 목록 (위에서부터 손든 순서). */
+const order = computed(() => {
+  let wait = 0
+  return (state.value?.entries ?? []).map((e, index) => {
+    if (e.status === 'queued') wait += 1
+    return {
+      teamId: e.teamId,
+      name: nameOf(e.teamId),
+      status: e.status,
+      index: index + 1,
+      label: e.status === 'queued' ? `${wait}번째 대기` : ENTRY_LABEL[e.status],
+      mine: e.teamId === myId.value,
+    }
+  })
 })
 
 // ---- 팀 입력 ----
@@ -95,18 +143,19 @@ const notice = ref('')
 const FAIL_TEXT: Record<RaiseFailure, string> = {
   'no-game': '아직 게임이 준비되지 않았어요.',
   'no-team': '팀 정보를 찾을 수 없어요. 다시 입장해 주세요.',
-  closed: '아쉬워요, 한발 늦었어요!',
+  closed: '이미 마감된 문제예요.',
   'stale-round': '다음 문제가 이미 시작됐어요.',
+  'already-raised': '이미 손들었어요.',
   'no-remaining': '남은 횟수가 없어요.',
 }
 
 async function press() {
-  if (!myId.value || !round.value || pressing.value || phase.value !== 'open') return
+  if (!myId.value || !round.value || pressing.value || !canPress.value) return
   pressing.value = true
   notice.value = ''
   try {
     const result = await game.raise(myId.value, round.value.id)
-    if (result.ok) navigator.vibrate?.([120, 60, 120])
+    if (result.ok) navigator.vibrate?.(result.answering ? [120, 60, 120] : 80)
     else notice.value = FAIL_TEXT[result.reason]
   } catch {
     notice.value = '연결이 불안정해요. 잠시 후 다시 눌러 주세요.'
@@ -125,9 +174,20 @@ watch(
 
 const canPress = computed(() => phase.value === 'open' && remaining.value > 0 && !pressing.value)
 const buttonLabel = computed(() => {
-  if (phase.value === 'open') return remaining.value > 0 ? '손들기!' : '남은 횟수 없음'
-  if (phase.value === 'waiting') return '문제를 기다리는 중'
-  return '라운드 종료'
+  switch (phase.value) {
+    case 'open':
+      if (remaining.value <= 0) return '남은 횟수 없음'
+      return current.value ? '손들고 순서 기다리기' : '손들기!'
+    case 'waiting':
+      return '문제를 기다리는 중'
+    case 'answering':
+    case 'queued':
+    case 'wrong':
+    case 'skipped':
+      return '이미 손들었어요'
+    default:
+      return '라운드 종료'
+  }
 })
 </script>
 
@@ -187,19 +247,39 @@ const buttonLabel = computed(() => {
           <p class="muted">사회자가 문제를 열면 버튼이 활성화돼요.</p>
         </template>
         <template v-else-if="phase === 'open'">
-          <p class="status-title">{{ round?.id }}번 문제 · 지금 손들 수 있어요!</p>
-          <p class="muted">가장 먼저 누른 팀이 거수권을 가져가요.</p>
+          <template v-if="current">
+            <p class="status-title">답변 중: {{ currentName }}</p>
+            <p class="muted">지금 손들면 {{ queuedCount + 1 }}번째로 대기해요. 앞 팀이 틀리면 차례가 와요.</p>
+          </template>
+          <template v-else>
+            <p class="status-title">{{ round?.id }}번 문제 · 지금 손들 수 있어요!</p>
+            <p class="muted">가장 먼저 누른 팀부터 답변하고, 그다음은 누른 순서대로예요.</p>
+          </template>
         </template>
-        <template v-else-if="phase === 'won'">
-          <p class="status-title">🎉 우리 팀이 먼저 손들었어요!</p>
+        <template v-else-if="phase === 'answering'">
+          <p class="status-title">🎉 우리 팀이 답변할 차례예요!</p>
           <p class="muted">답변해 주세요.</p>
         </template>
-        <template v-else-if="phase === 'lost'">
-          <p class="status-title">먼저 손든 팀: {{ winnerName }}</p>
+        <template v-else-if="phase === 'queued'">
+          <p class="status-title">우리 팀은 {{ myPosition }}번째로 대기 중이에요</p>
+          <p class="muted">{{ currentName ? '앞 팀이 틀리면 차례가 와요.' : '곧 차례가 와요.' }}</p>
+        </template>
+        <template v-else-if="phase === 'wrong'">
+          <p class="status-title">아쉽게도 오답이에요</p>
+          <p class="muted">다음 문제에 도전해 주세요.</p>
+        </template>
+        <template v-else-if="phase === 'skipped'">
+          <p class="status-title">남은 횟수가 없어 순서를 건너뛰었어요</p>
+          <p class="muted">다음 문제를 기다려 주세요.</p>
+        </template>
+        <template v-else-if="phase === 'correct'">
+          <p class="status-title">🎉 정답이에요!</p>
           <p class="muted">다음 문제를 기다려 주세요.</p>
         </template>
         <template v-else>
-          <p class="status-title">이번 문제는 마감됐어요</p>
+          <p class="status-title">
+            {{ correctEntry ? `정답 팀: ${nameOf(correctEntry.teamId)}` : '이번 문제는 마감됐어요' }}
+          </p>
           <p class="muted">다음 문제를 기다려 주세요.</p>
         </template>
       </section>
@@ -210,6 +290,17 @@ const buttonLabel = computed(() => {
       </button>
 
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+
+      <section v-if="order.length" class="card order">
+        <h2>답변 순서</h2>
+        <ol>
+          <li v-for="o in order" :key="o.teamId" :class="[o.status, { mine: o.mine }]">
+            <span class="no">{{ o.index }}</span>
+            <span class="name">{{ o.name }}<small v-if="o.mine"> (우리 팀)</small></span>
+            <span class="tag">{{ o.label }}</span>
+          </li>
+        </ol>
+      </section>
 
       <section class="card remain">
         <div class="remain-head">
@@ -309,17 +400,24 @@ const buttonLabel = computed(() => {
 .status-title {
   font-size: 18px;
   font-weight: 700;
+  word-break: keep-all;
 }
-.status.open {
+.status.open,
+.status.queued {
   background: var(--primary-soft);
   box-shadow: inset 0 0 0 2px var(--primary);
 }
-.status.won {
+.status.answering,
+.status.correct {
   background: var(--primary);
   color: #fff;
 }
-.status.won .muted {
+.status.answering .muted,
+.status.correct .muted {
   color: rgba(255, 255, 255, 0.85);
+}
+.status.wrong {
+  background: #fdebec;
 }
 
 .raise {
@@ -370,6 +468,81 @@ const buttonLabel = computed(() => {
   text-align: center;
   font-weight: 700;
   color: var(--danger);
+}
+
+.order {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.order h2 {
+  font-size: 17px;
+}
+.order ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.order li {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--primary-faint);
+}
+.order li.answering {
+  background: var(--primary-soft);
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+.order li.wrong,
+.order li.skipped {
+  opacity: 0.55;
+}
+.order li.mine .name {
+  font-weight: 800;
+}
+.order .no {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.order .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.order small {
+  color: var(--ink-sub);
+  font-weight: 500;
+}
+.order .tag {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--primary-strong);
+}
+.order li.wrong .tag {
+  color: var(--danger);
+}
+.order li.queued .tag {
+  color: var(--warn);
+}
+.order li.correct .tag {
+  color: var(--success);
+}
+.order li.skipped .tag {
+  color: var(--ink-sub);
 }
 
 .remain {
