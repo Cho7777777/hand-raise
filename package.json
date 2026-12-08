@@ -1,0 +1,28 @@
+{
+  "name": "hand-raise",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "packageManager": "pnpm@12.14.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@types/qrcode": "^1.5.6",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.1"
+  }
+}

@@ -1,0 +1,205 @@
+<script setup lang="ts">
+import QRCode from 'qrcode'
+import { computed, onMounted, ref } from 'vue'
+import AppSlogan from '../components/AppSlogan.vue'
+import RaiseDots from '../components/RaiseDots.vue'
+import { remainingOf } from '../core/game'
+import { useGame } from '../useGame'
+
+const { state, loaded, teams, isDemo } = useGame()
+
+// 참가자는 해시 없이 기본 주소로 들어오면 됩니다.
+const joinUrl = `${location.origin}${location.pathname}`
+const qr = ref('')
+onMounted(async () => {
+  qr.value = await QRCode.toDataURL(joinUrl, {
+    width: 720,
+    margin: 1,
+    color: { dark: '#14142b', light: '#ffffff' },
+  })
+})
+
+const round = computed(() => state.value?.round ?? null)
+const winnerName = computed(() => {
+  const id = round.value?.winnerTeamId
+  return id ? state.value?.teams[id]?.name ?? '' : ''
+})
+const phase = computed(() => {
+  const r = round.value
+  if (!r || r.id === 0) return 'waiting'
+  if (r.status === 'open') return 'open'
+  return r.winnerTeamId ? 'won' : 'ended'
+})
+const rows = computed(() =>
+  teams.value
+    .map((t) => ({ ...t, remaining: state.value ? remainingOf(state.value, t.id) : 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ko')),
+)
+</script>
+
+<template>
+  <main class="screen" :class="phase">
+    <header>
+      <AppSlogan size="lg" :on-primary="phase === 'won'" />
+      <span v-if="isDemo" class="demo">로컬 데모 모드</span>
+    </header>
+
+    <section v-if="loaded" class="stage">
+      <template v-if="phase === 'waiting'">
+        <p class="kicker">오늘의 거수 퀴즈</p>
+        <h1>QR 코드를 찍고 팀 이름을 입력해 주세요</h1>
+        <div class="qr-wrap">
+          <img v-if="qr" :src="qr" alt="참가 QR 코드" />
+          <p class="url">{{ joinUrl }}</p>
+        </div>
+      </template>
+
+      <template v-else-if="phase === 'open'">
+        <p class="kicker">{{ round?.id }}번 문제</p>
+        <h1 class="big">지금 손을 드세요!</h1>
+      </template>
+
+      <template v-else-if="phase === 'won'">
+        <p class="kicker">{{ round?.id }}번 문제 · 거수 확정</p>
+        <h1 class="big winner">{{ winnerName }}</h1>
+        <p class="sub">가장 먼저 손들었습니다</p>
+      </template>
+
+      <template v-else>
+        <p class="kicker">{{ round?.id }}번 문제</p>
+        <h1 class="big">마감되었습니다</h1>
+      </template>
+    </section>
+
+    <section v-if="rows.length" class="board">
+      <div v-for="t in rows" :key="t.id" class="row" :class="{ me: t.id === round?.winnerTeamId }">
+        <span class="name">{{ t.name }}</span>
+        <RaiseDots :remaining="t.remaining" :max="state?.maxRaises ?? 0" />
+        <span class="count">{{ t.remaining }}</span>
+      </div>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.screen {
+  min-height: 100dvh;
+  padding: 32px clamp(20px, 5vw, 72px);
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  background: var(--bg);
+  transition: background 0.3s;
+}
+.screen.open {
+  background: var(--primary-soft);
+}
+.screen.won {
+  background: var(--primary);
+  color: #fff;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.demo {
+  font-size: 14px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #fff4d6;
+  color: #8a5a00;
+}
+
+.stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 16px;
+}
+.kicker {
+  font-size: clamp(18px, 2.4vw, 28px);
+  font-weight: 700;
+  color: var(--primary-strong);
+}
+.won .kicker {
+  color: rgba(255, 255, 255, 0.85);
+}
+h1 {
+  font-size: clamp(26px, 4vw, 52px);
+  line-height: 1.25;
+  word-break: keep-all;
+}
+.big {
+  font-size: clamp(56px, 11vw, 160px);
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+.winner {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.sub {
+  font-size: clamp(22px, 3vw, 40px);
+  font-weight: 700;
+}
+
+.qr-wrap {
+  margin-top: 8px;
+  padding: 20px;
+  border-radius: 28px;
+  background: #fff;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.qr-wrap img {
+  width: min(46vh, 80vw, 420px);
+  height: auto;
+  display: block;
+}
+.url {
+  font-size: 14px;
+  color: var(--ink-sub);
+  word-break: break-all;
+}
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+.row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: #fff;
+  color: var(--ink);
+}
+.row.me {
+  box-shadow: 0 0 0 3px #fff, 0 0 0 6px var(--ink);
+}
+.name {
+  font-weight: 700;
+  font-size: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.count {
+  font-weight: 800;
+  font-size: 20px;
+  color: var(--primary-strong);
+  min-width: 1.5ch;
+  text-align: right;
+}
+</style>

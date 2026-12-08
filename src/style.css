@@ -1,0 +1,134 @@
+:root {
+  /* 팬딩 로고의 Primary 컬러가 톤앤매너의 기준입니다. */
+  --primary: #5e63f8;
+  --primary-strong: #4549d6;
+  --primary-soft: #eceefe;
+  --primary-faint: #f6f6ff;
+  --ink: #14142b;
+  --ink-sub: #6a6c85;
+  --line: #e1e2f2;
+  --bg: #f6f6ff;
+  --card: #ffffff;
+  --success: #12a46b;
+  --danger: #e5484d;
+  --radius: 20px;
+  --shadow: 0 8px 28px rgba(94, 99, 248, 0.14);
+
+  font-family: -apple-system, BlinkMacSystemFont, 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR',
+    'Segoe UI', sans-serif;
+  color: var(--ink);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+}
+
+body {
+  min-height: 100dvh;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+.page {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 20px 16px calc(32px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card {
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+
+.btn {
+  height: 52px;
+  padding: 0 20px;
+  border-radius: 14px;
+  font-weight: 700;
+  font-size: 16px;
+  background: var(--primary);
+  color: #fff;
+  transition: transform 0.08s, background 0.15s;
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.btn:hover:not(:disabled) {
+  background: var(--primary-strong);
+}
+.btn:disabled {
+  background: #d6d7ea;
+  color: #fff;
+}
+.btn.ghost {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+.btn.ghost:hover:not(:disabled) {
+  background: #dfe1fd;
+}
+.btn.danger {
+  background: #fdebec;
+  color: var(--danger);
+}
+.btn.small {
+  height: 38px;
+  padding: 0 14px;
+  font-size: 14px;
+  border-radius: 10px;
+}
+
+.input {
+  width: 100%;
+  height: 54px;
+  padding: 0 16px;
+  border: 2px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  font-size: 17px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.input:focus {
+  border-color: var(--primary);
+}
+
+.muted {
+  color: var(--ink-sub);
+  font-size: 14px;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}

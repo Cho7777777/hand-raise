@@ -1,0 +1,33 @@
+import type { GameState, RaiseResult } from '../core/game'
+
+export type JoinFailure = 'empty-name' | 'too-many-teams' | 'error'
+export type JoinResult = { ok: true; teamId: string } | { ok: false; reason: JoinFailure }
+
+export type AdminFailure = 'bad-pin' | 'locked' | 'error'
+export type AdminResult = { ok: true } | { ok: false; reason: AdminFailure }
+
+/**
+ * 서버와의 모든 통신. 라운드 열기 등 진행 권한이 필요한 동작은 `admin` 아래에만 있고
+ * 서버가 PIN 을 직접 검증합니다. (화면에서 버튼을 숨기는 것만으로 막지 않습니다)
+ */
+export interface Backend {
+  readonly kind: 'supabase' | 'local'
+  /** 게임 상태 구독. 아직 게임이 없으면 null. 해제 함수를 반환합니다. */
+  subscribe(onState: (state: GameState | null) => void): () => void
+  onConnection(onChange: (connected: boolean) => void): () => void
+
+  join(name: string): Promise<JoinResult>
+  /** 네트워크 오류는 예외로 던집니다. */
+  raise(teamId: string, roundId: number): Promise<RaiseResult>
+
+  readonly admin: {
+    verify(pin: string): Promise<AdminResult>
+    openRound(pin: string): Promise<AdminResult>
+    closeRound(pin: string): Promise<AdminResult>
+    setMaxRaises(pin: string, value: number): Promise<AdminResult>
+    refundWinner(pin: string): Promise<AdminResult>
+    removeTeam(pin: string, teamId: string): Promise<AdminResult>
+    resetUsage(pin: string): Promise<AdminResult>
+    resetAll(pin: string): Promise<AdminResult>
+  }
+}

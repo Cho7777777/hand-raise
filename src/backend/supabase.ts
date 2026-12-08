@@ -1,0 +1,151 @@
+import { createClient } from '@supabase/supabase-js'
+import type { GameState, RaiseFailure, RaiseResult } from '../core/game'
+import type { AdminFailure, AdminResult, Backend, JoinFailure, JoinResult } from './types'
+
+interface GameRow {
+  max_raises: number
+  round_id: number
+  round_status: string
+  winner_team_id: string | null
+  refunded: boolean
+}
+interface TeamRow {
+  id: string
+  name: string
+  used: number
+}
+
+function toState(game: GameRow, teams: TeamRow[]): GameState {
+  return {
+    maxRaises: game.max_raises,
+    round: {
+      id: game.round_id,
+      status: game.round_status === 'open' ? 'open' : 'closed',
+      winnerTeamId: game.winner_team_id,
+      refunded: game.refunded,
+    },
+    teams: Object.fromEntries(teams.map((t) => [t.id, { name: t.name, used: t.used }])),
+  }
+}
+
+const RAISE_FAILURES: RaiseFailure[] = ['no-game', 'no-team', 'closed', 'stale-round', 'no-remaining']
+const ADMIN_FAILURES: AdminFailure[] = ['bad-pin', 'locked']
+const JOIN_FAILURES: JoinFailure[] = ['empty-name', 'too-many-teams']
+
+/** 폴링 간격. 실시간 연결이 끊겨도 이 주기로 화면이 따라잡습니다. */
+const POLL_MS = 10_000
+
+export function createSupabaseBackend(url: string, anonKey: string): Backend {
+  const client = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  })
+
+  let realtimeOk = false
+  let fetchOk = true
+  const connListeners = new Set<(connected: boolean) => void>()
+  const emitConnection = () => connListeners.forEach((fn) => fn(realtimeOk && fetchOk))
+
+  async function call(fn: string, args: Record<string, unknown>): Promise<Record<string, any>> {
+    const { data, error } = await client.rpc(fn, args)
+    if (error) throw new Error(error.message)
+    return (data ?? {}) as Record<string, any>
+  }
+
+  async function adminCall(fn: string, args: Record<string, unknown>): Promise<AdminResult> {
+    try {
+      const res = await call(fn, args)
+      if (res.ok === true) return { ok: true }
+      const reason = ADMIN_FAILURES.find((r) => r === res.reason)
+      return { ok: false, reason: reason ?? 'error' }
+    } catch {
+      return { ok: false, reason: 'error' }
+    }
+  }
+
+  return {
+    kind: 'supabase',
+
+    subscribe(onState) {
+      let seq = 0
+      let stopped = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+
+      // 변경 알림이 몰려도 한 번만 다시 읽도록 잠깐 모읍니다. 오래된 응답은 버립니다.
+      async function load() {
+        const mine = ++seq
+        const [game, teams] = await Promise.all([
+          client.from('game').select('*').eq('id', 1).maybeSingle(),
+          client.from('teams').select('id,name,used'),
+        ])
+        if (stopped || mine !== seq) return
+        const failed = Boolean(game.error || teams.error)
+        if (failed !== !fetchOk) {
+          fetchOk = !failed
+          emitConnection()
+        }
+        if (failed) return
+        onState(game.data ? toState(game.data as GameRow, (teams.data ?? []) as TeamRow[]) : null)
+      }
+      const scheduleLoad = () => {
+        clearTimeout(timer)
+        timer = setTimeout(load, 40)
+      }
+
+      const channel = client
+        .channel('hand-raise-state')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'game' }, scheduleLoad)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'teams' }, scheduleLoad)
+        .subscribe((status) => {
+          realtimeOk = status === 'SUBSCRIBED'
+          emitConnection()
+          if (realtimeOk) void load() // 재연결 직후 놓친 변경을 따라잡습니다.
+        })
+
+      const poll = setInterval(load, POLL_MS)
+      const onVisible = () => document.visibilityState === 'visible' && void load()
+      document.addEventListener('visibilitychange', onVisible)
+      void load()
+
+      return () => {
+        stopped = true
+        clearTimeout(timer)
+        clearInterval(poll)
+        document.removeEventListener('visibilitychange', onVisible)
+        void client.removeChannel(channel)
+      }
+    },
+
+    onConnection(cb) {
+      connListeners.add(cb)
+      cb(realtimeOk && fetchOk)
+      return () => connListeners.delete(cb)
+    },
+
+    async join(name): Promise<JoinResult> {
+      try {
+        const res = await call('join_team', { p_name: name })
+        if (res.ok === true && typeof res.team_id === 'string') return { ok: true, teamId: res.team_id }
+        return { ok: false, reason: JOIN_FAILURES.find((r) => r === res.reason) ?? 'error' }
+      } catch {
+        return { ok: false, reason: 'error' }
+      }
+    },
+
+    async raise(teamId, roundId): Promise<RaiseResult> {
+      const res = await call('raise_hand', { p_team_id: teamId, p_round_id: roundId })
+      if (res.ok === true) return { ok: true }
+      return { ok: false, reason: RAISE_FAILURES.find((r) => r === res.reason) ?? 'no-game' }
+    },
+
+    admin: {
+      verify: (pin) => adminCall('admin_verify', { p_pin: pin }),
+      openRound: (pin) => adminCall('admin_open_round', { p_pin: pin }),
+      closeRound: (pin) => adminCall('admin_close_round', { p_pin: pin }),
+      setMaxRaises: (pin, value) => adminCall('admin_set_max_raises', { p_pin: pin, p_value: value }),
+      refundWinner: (pin) => adminCall('admin_refund_winner', { p_pin: pin }),
+      removeTeam: (pin, teamId) => adminCall('admin_remove_team', { p_pin: pin, p_team_id: teamId }),
+      resetUsage: (pin) => adminCall('admin_reset_usage', { p_pin: pin }),
+      resetAll: (pin) => adminCall('admin_reset_all', { p_pin: pin }),
+    },
+  }
+}

@@ -1,0 +1,175 @@
+/**
+ * 게임 상태와 규칙. 외부(서버·DOM)에 의존하지 않는 순수 함수만 둡니다.
+ * 실제 서버 규칙은 supabase/schema.sql 에 있고, 이 파일은 타입과 로컬 데모 모드가 함께 씁니다.
+ * 모든 함수는 새 상태를 반환하며 입력을 변경하지 않습니다.
+ */
+
+export type RoundStatus = 'closed' | 'open'
+
+export interface Round {
+  /** 0 이면 아직 한 번도 열리지 않음 */
+  id: number
+  status: RoundStatus
+  winnerTeamId: string | null
+  /** 관리자가 우승 팀의 횟수를 복구했는지 (중복 복구 방지) */
+  refunded: boolean
+}
+
+export interface Team {
+  name: string
+  /** 지금까지 사용한 횟수. 남은 횟수는 maxRaises - used 로 계산합니다. */
+  used: number
+}
+
+export interface GameState {
+  /** 팀당 거수 가능 총 횟수 */
+  maxRaises: number
+  round: Round
+  teams: Record<string, Team>
+}
+
+export const DEFAULT_MAX_RAISES = 3
+export const MAX_RAISES_LIMIT = 99
+export const MAX_TEAM_NAME_LENGTH = 12
+
+export type RaiseFailure = 'no-game' | 'no-team' | 'closed' | 'stale-round' | 'no-remaining'
+export type RaiseResult = { ok: true } | { ok: false; reason: RaiseFailure }
+
+export function createInitialState(maxRaises = DEFAULT_MAX_RAISES): GameState {
+  return {
+    maxRaises: clampMaxRaises(maxRaises),
+    round: { id: 0, status: 'closed', winnerTeamId: null, refunded: false },
+    teams: {},
+  }
+}
+
+/** DB 에서 읽은 값(필드 누락 가능)을 안전한 GameState 로 보정합니다. */
+export function normalizeGame(raw: unknown): GameState | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return null
+  const r = raw as Record<string, any>
+  const teams: Record<string, Team> = {}
+  for (const [id, t] of Object.entries(r.teams ?? {})) {
+    const team = t as Record<string, unknown>
+    teams[id] = {
+      name: typeof team?.name === 'string' ? team.name : id,
+      used: toInt(team?.used, 0),
+    }
+  }
+  return {
+    maxRaises: clampMaxRaises(toInt(r.maxRaises, DEFAULT_MAX_RAISES)),
+    round: {
+      id: toInt(r.round?.id, 0),
+      status: r.round?.status === 'open' ? 'open' : 'closed',
+      winnerTeamId: typeof r.round?.winnerTeamId === 'string' ? r.round.winnerTeamId : null,
+      refunded: r.round?.refunded === true,
+    },
+    teams,
+  }
+}
+
+/** 팀 이름 → DB 키. 같은 이름은 같은 팀으로 합쳐집니다. (대소문자·공백 무시) */
+export function teamIdOf(name: string): string {
+  return cleanTeamName(name).toLowerCase().replace(/[.$#[\]/]/g, '_')
+}
+
+export function cleanTeamName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').slice(0, MAX_TEAM_NAME_LENGTH)
+}
+
+export function remainingOf(state: GameState, teamId: string): number {
+  const team = state.teams[teamId]
+  if (!team) return 0
+  return Math.max(0, state.maxRaises - team.used)
+}
+
+export function joinTeam(state: GameState, name: string): { state: GameState; teamId: string | null } {
+  const clean = cleanTeamName(name)
+  const teamId = teamIdOf(clean)
+  if (!teamId) return { state, teamId: null }
+  if (state.teams[teamId]) return { state, teamId }
+  return {
+    state: { ...state, teams: { ...state.teams, [teamId]: { name: clean, used: 0 } } },
+    teamId,
+  }
+}
+
+/**
+ * 거수. 라운드가 열려 있고 횟수가 남은 첫 번째 요청만 성공하며,
+ * 성공하면 같은 갱신 안에서 라운드가 닫히고 횟수가 1 차감됩니다.
+ */
+export function raise(
+  state: GameState,
+  teamId: string,
+  roundId: number,
+): { state: GameState; result: RaiseResult } {
+  const fail = (reason: RaiseFailure) => ({ state, result: { ok: false, reason } as const })
+  const team = state.teams[teamId]
+  if (!team) return fail('no-team')
+  if (state.round.status !== 'open') return fail('closed')
+  if (state.round.id !== roundId) return fail('stale-round')
+  if (remainingOf(state, teamId) <= 0) return fail('no-remaining')
+  return {
+    state: {
+      ...state,
+      round: { ...state.round, status: 'closed', winnerTeamId: teamId, refunded: false },
+      teams: { ...state.teams, [teamId]: { ...team, used: team.used + 1 } },
+    },
+    result: { ok: true },
+  }
+}
+
+export function openRound(state: GameState): GameState {
+  return {
+    ...state,
+    round: { id: state.round.id + 1, status: 'open', winnerTeamId: null, refunded: false },
+  }
+}
+
+export function closeRound(state: GameState): GameState {
+  return { ...state, round: { ...state.round, status: 'closed' } }
+}
+
+/** 팀당 총 횟수 변경. 이미 쓴 횟수(used)는 유지하고 남은 횟수만 다시 계산됩니다. */
+export function setMaxRaises(state: GameState, value: number): GameState {
+  return { ...state, maxRaises: clampMaxRaises(value) }
+}
+
+/** 직전 우승 팀의 횟수 1회 복구 (라운드당 한 번). */
+export function refundWinner(state: GameState): GameState {
+  const { winnerTeamId, refunded } = state.round
+  const team = winnerTeamId ? state.teams[winnerTeamId] : undefined
+  if (!winnerTeamId || !team || refunded || team.used <= 0) return state
+  return {
+    ...state,
+    round: { ...state.round, refunded: true },
+    teams: { ...state.teams, [winnerTeamId]: { ...team, used: team.used - 1 } },
+  }
+}
+
+export function removeTeam(state: GameState, teamId: string): GameState {
+  if (!state.teams[teamId]) return state
+  const teams = { ...state.teams }
+  delete teams[teamId]
+  const winnerGone = state.round.winnerTeamId === teamId
+  return {
+    ...state,
+    teams,
+    round: winnerGone ? { ...state.round, winnerTeamId: null } : state.round,
+  }
+}
+
+/** 팀은 유지하고 사용 횟수와 라운드만 처음 상태로. */
+export function resetUsage(state: GameState): GameState {
+  const teams: Record<string, Team> = {}
+  for (const [id, t] of Object.entries(state.teams)) teams[id] = { ...t, used: 0 }
+  return { ...state, teams, round: createInitialState().round }
+}
+
+export function clampMaxRaises(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_MAX_RAISES
+  return Math.min(MAX_RAISES_LIMIT, Math.max(0, Math.round(value)))
+}
+
+function toInt(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback
+}
