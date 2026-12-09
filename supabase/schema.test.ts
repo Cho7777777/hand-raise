@@ -270,6 +270,37 @@ describe('횟수 조정·관리', () => {
     expect(await used('a')).toBe(0)
   })
 
+  it('다시 시작하면 차감된 횟수가 모두 되돌려지고 줄이 비워진 채 같은 문제가 다시 열린다', async () => {
+    await join('A', 'B', 'C')
+    await open()
+    await rpc(db, `raise_hand('a', 1)`)
+    await rpc(db, `raise_hand('b', 1)`)
+    await rpc(db, `admin_mark_wrong('4321')`) // a 오답(차감 유지), b 답변 중(차감)
+    await rpc(db, `admin_refund_team('4321', 'a')`) // 이미 복구한 건은 다시 되돌리지 않는다
+    expect(await used('a')).toBe(0)
+    expect(await used('b')).toBe(1)
+    expect(await rpc(db, `admin_restart_round('0000')`)).toEqual({ ok: false, reason: 'bad-pin' })
+    expect(await rpc(db, `admin_restart_round('4321')`)).toEqual({ ok: true })
+    expect(await used('a')).toBe(0)
+    expect(await used('b')).toBe(0)
+    expect((await db.query(`select 1 from raises`)).rows).toHaveLength(0)
+    expect(await state()).toMatchObject({ round_id: 1, round_status: 'open' })
+    expect(await rpc(db, `raise_hand('c', 1)`)).toMatchObject({ ok: true, answering: true })
+  })
+
+  it('정답으로 끝난 문제도 다시 시작하면 열리고, 시작 전이면 아무 일도 없다', async () => {
+    await join('A')
+    expect(await rpc(db, `admin_restart_round('4321')`)).toEqual({ ok: true })
+    expect((await state()).round_id).toBe(0)
+    await open()
+    await rpc(db, `raise_hand('a', 1)`)
+    await rpc(db, `admin_mark_correct('4321')`)
+    expect((await state()).round_status).toBe('closed')
+    await rpc(db, `admin_restart_round('4321')`)
+    expect(await state()).toMatchObject({ round_id: 1, round_status: 'open' })
+    expect(await used('a')).toBe(0)
+  })
+
   it('답변 중인 팀을 삭제하면 다음 순서 팀이 올라오고, 대기 팀을 삭제하면 줄에서만 빠진다', async () => {
     await join('A', 'B', 'C')
     await open()

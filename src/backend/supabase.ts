@@ -156,6 +156,7 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       verify: (pin) => adminCall('admin_verify', { p_pin: pin }),
       openRound: (pin) => adminCall('admin_open_round', { p_pin: pin }),
       closeRound: (pin) => adminCall('admin_close_round', { p_pin: pin }),
+      restartRound: (pin) => adminCall('admin_restart_round', { p_pin: pin }),
       markWrong: (pin) => adminCall('admin_mark_wrong', { p_pin: pin }),
       markCorrect: (pin) => adminCall('admin_mark_correct', { p_pin: pin }),
       setMaxRaises: (pin, value) => adminCall('admin_set_max_raises', { p_pin: pin, p_value: value }),

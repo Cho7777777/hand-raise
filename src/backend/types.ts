@@ -24,6 +24,8 @@ export interface Backend {
     verify(pin: string): Promise<AdminResult>
     openRound(pin: string): Promise<AdminResult>
     closeRound(pin: string): Promise<AdminResult>
+    /** 이번 문제 다시 시작: 차감된 횟수를 되돌리고 줄을 지운 뒤 다시 엽니다. */
+    restartRound(pin: string): Promise<AdminResult>
     /** 오답: 답변 중인 팀을 오답 처리하고 다음 순서 팀을 올립니다. */
     markWrong(pin: string): Promise<AdminResult>
     /** 정답: 답변 중인 팀을 정답 처리하고 라운드를 마칩니다. */

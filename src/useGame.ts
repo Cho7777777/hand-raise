@@ -89,6 +89,7 @@ export function useGame() {
     restoreAdmin,
     lockAdmin,
     openRound: () => adminCall(backend.admin.openRound),
+    restartRound: () => adminCall(backend.admin.restartRound),
     closeRound: () => adminCall(backend.admin.closeRound),
     setMaxRaises: (value: number) => adminCall((pin) => backend.admin.setMaxRaises(pin, value)),
     markWrong: () => adminCall(backend.admin.markWrong),

@@ -214,6 +214,22 @@ export function openRound(state: GameState): GameState {
   return { ...state, round: { id: state.round.id + 1, status: 'open' }, entries: [] }
 }
 
+/**
+ * 이번 문제를 처음부터 다시 시작합니다. (잘못 눌렀거나 시작 전에 눌린 경우)
+ * 이번 문제에서 차감된 횟수를 모두 되돌리고(이미 복구한 건 제외) 손든 줄을 지웁니다.
+ * 문제 번호는 그대로이고, 종료된 상태였다면 다시 열립니다.
+ */
+export function restartRound(state: GameState): GameState {
+  if (state.round.id === 0) return state
+  const teams = { ...state.teams }
+  for (const e of state.entries) {
+    const charged = e.status === 'answering' || e.status === 'wrong' || e.status === 'correct'
+    const team = teams[e.teamId]
+    if (charged && !e.refunded && team && team.used > 0) teams[e.teamId] = { ...team, used: team.used - 1 }
+  }
+  return { ...state, round: { ...state.round, status: 'open' }, entries: [], teams }
+}
+
 export function closeRound(state: GameState): GameState {
   return { ...state, round: { ...state.round, status: 'closed' } }
 }

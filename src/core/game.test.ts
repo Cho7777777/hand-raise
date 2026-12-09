@@ -11,6 +11,7 @@ import {
   queuePosition,
   raise,
   refundTeam,
+  restartRound,
   remainingOf,
   removeTeam,
   resetUsage,
@@ -173,6 +174,28 @@ describe('횟수 조정', () => {
     s = refundTeam(s, ids[0])
     expect(remainingOf(s, ids[0])).toBe(2)
     expect(refundTeam(s, ids[0])).toBe(s)
+  })
+})
+
+describe('다시 시작', () => {
+  it('차감된 횟수를 되돌리고 줄을 비운 채 같은 문제를 다시 연다', () => {
+    const { state: s0, ids } = setup()
+    let s = raised(s0, [ids[0], ids[1]])
+    s = markWrong(s) // ids[0] 오답, ids[1] 답변 중
+    s = refundTeam(s, ids[0]) // 이미 복구한 건 두 번 되돌리지 않는다
+    const r = restartRound(s)
+    expect(r.entries).toEqual([])
+    expect(r.round).toEqual({ id: s.round.id, status: 'open' })
+    expect(remainingOf(r, ids[0])).toBe(2)
+    expect(remainingOf(r, ids[1])).toBe(2)
+  })
+
+  it('정답으로 끝난 문제도 다시 열리고, 시작 전에는 변화가 없다', () => {
+    const { state: s0, ids } = setup()
+    expect(restartRound(s0)).toBe(s0)
+    const s = markCorrect(raised(s0, [ids[0]]))
+    expect(restartRound(s).round.status).toBe('open')
+    expect(remainingOf(restartRound(s), ids[0])).toBe(2)
   })
 })
 

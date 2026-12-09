@@ -106,6 +106,12 @@ function openNext() {
   void run(game.openRound())
 }
 
+/** 잘못 눌렀거나 시작 전에 눌린 경우: 차감된 횟수를 되돌리고 이번 문제를 다시 시작합니다. */
+function restart() {
+  if (!confirm('이번 문제를 다시 시작할까요? 손든 순서가 지워지고, 이번 문제에서 차감된 횟수가 모두 되돌려져요.')) return
+  void run(game.restartRound())
+}
+
 function confirmThen(message: string, action: () => Promise<AdminResult>) {
   if (confirm(message)) void run(action())
 }
@@ -187,6 +193,9 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
           </button>
           <button class="btn ghost" type="button" :disabled="!isOpen" @click="run(game.closeRound())">
             마감
+          </button>
+          <button class="btn ghost" type="button" :disabled="!round?.id" @click="restart()">
+            다시 시작
           </button>
         </div>
         <p class="muted">문제를 열면 거수가 시작돼요. 손든 순서대로 줄이 만들어지고, 첫 팀부터 답변해요. 정답이면 종료, 오답이면 다음 팀으로 넘어가요.</p>
