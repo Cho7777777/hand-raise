@@ -270,6 +270,22 @@ describe('횟수 조정·관리', () => {
     expect(await used('a')).toBe(0)
   })
 
+  it('get_state 는 게임·팀·줄을 한 번에 돌려주고 익명 사용자가 호출할 수 있다', async () => {
+    await join('A', 'B')
+    await open()
+    await rpc(db, `raise_hand('b', 1)`)
+    const s = (await rpc(db, `get_state()`)) as {
+      game: { round_id: number; round_status: string; max_raises: number }
+      teams: { id: string; used: number }[]
+      raises: { team_id: string; status: string; refunded: boolean }[]
+    }
+    expect(s.game).toMatchObject({ round_id: 1, round_status: 'open' })
+    expect(s.teams.map((t) => t.id).sort()).toEqual(['a', 'b'])
+    expect(s.teams.find((t) => t.id === 'b')?.used).toBe(1)
+    expect(s.raises).toEqual([{ team_id: 'b', status: 'answering', refunded: false }])
+    expect(JSON.stringify(s)).not.toContain('pin')
+  })
+
   it('팀별 남은 횟수 조정은 PIN 이 필요하고 0 ~ 총 횟수 범위로 제한된다', async () => {
     await join('A', 'B')
     await rpc(db, `admin_set_max_raises('4321', 3)`)

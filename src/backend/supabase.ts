@@ -43,6 +43,9 @@ const JOIN_FAILURES: JoinFailure[] = ['empty-name', 'too-many-teams']
 
 /** 폴링 간격. 실시간 연결이 끊겨도 이 주기로 화면이 따라잡습니다. */
 const POLL_MS = 10_000
+/** 변경 알림을 받은 뒤 다시 읽기까지의 지연: 최소 + 무작위(0~SPREAD). */
+const LOAD_DELAY_MIN_MS = 40
+const LOAD_DELAY_SPREAD_MS = 260
 
 export function createSupabaseBackend(url: string, anonKey: string): Backend {
   const client = createClient(url, anonKey, {
@@ -71,6 +74,30 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
     }
   }
 
+  interface Snapshot {
+    game: GameRow
+    teams: TeamRow[]
+    raises: RaiseRow[]
+  }
+
+  /** 한 번의 요청(get_state)으로 읽습니다. 함수가 없거나 실패하면 예전처럼 세 번 읽어 대신합니다. */
+  async function fetchSnapshot(): Promise<Snapshot | null | 'error'> {
+    const { data, error } = await client.rpc('get_state')
+    if (!error && data && typeof data === 'object') {
+      const d = data as { game: GameRow | null; teams: TeamRow[] | null; raises: RaiseRow[] | null }
+      return d.game ? { game: d.game, teams: d.teams ?? [], raises: d.raises ?? [] } : null
+    }
+    const [game, teams, raises] = await Promise.all([
+      client.from('game').select('*').eq('id', 1).maybeSingle(),
+      client.from('teams').select('id,name,used'),
+      client.from('raises').select('team_id,status,refunded').order('id'),
+    ])
+    if (game.error || teams.error || raises.error) return 'error'
+    return game.data
+      ? { game: game.data as GameRow, teams: (teams.data ?? []) as TeamRow[], raises: (raises.data ?? []) as RaiseRow[] }
+      : null
+  }
+
   return {
     kind: 'supabase',
 
@@ -82,27 +109,20 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       // 변경 알림이 몰려도 한 번만 다시 읽도록 잠깐 모읍니다. 오래된 응답은 버립니다.
       async function load() {
         const mine = ++seq
-        const [game, teams, raises] = await Promise.all([
-          client.from('game').select('*').eq('id', 1).maybeSingle(),
-          client.from('teams').select('id,name,used'),
-          client.from('raises').select('team_id,status,refunded').order('id'),
-        ])
+        const snapshot = await fetchSnapshot()
         if (stopped || mine !== seq) return
-        const failed = Boolean(game.error || teams.error || raises.error)
+        const failed = snapshot === 'error'
         if (failed !== !fetchOk) {
           fetchOk = !failed
           emitConnection()
         }
         if (failed) return
-        onState(
-          game.data
-            ? toState(game.data as GameRow, (teams.data ?? []) as TeamRow[], (raises.data ?? []) as RaiseRow[])
-            : null,
-        )
+        onState(snapshot ? toState(snapshot.game, snapshot.teams, snapshot.raises) : null)
       }
+      // 접속자 전원이 같은 순간에 다시 읽지 않도록 변경 알림 뒤 읽는 시점을 조금씩 흩뜨립니다.
       const scheduleLoad = () => {
         clearTimeout(timer)
-        timer = setTimeout(load, 40)
+        timer = setTimeout(load, LOAD_DELAY_MIN_MS + Math.random() * LOAD_DELAY_SPREAD_MS)
       }
 
       const channel = client

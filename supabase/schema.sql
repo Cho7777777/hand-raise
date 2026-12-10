@@ -208,6 +208,18 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- 화면 갱신용: 게임·팀·줄을 한 번에 읽습니다. (요청 수를 줄이기 위해 세 번 읽던 것을 하나로)
+create or replace function get_state() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'game', (select jsonb_build_object('max_raises', max_raises, 'round_id', round_id, 'round_status', round_status)
+               from game where id = 1),
+    'teams', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'used', used)) from teams), '[]'::jsonb),
+    'raises', coalesce((select jsonb_agg(jsonb_build_object('team_id', team_id, 'status', status, 'refunded', refunded)
+                                         order by id) from raises), '[]'::jsonb)
+  )
+$$;
+
 -- 한 팀의 남은 횟수를 p_delta 만큼 조정. 남은 횟수는 0 이상 max_raises 이하로 제한됩니다.
 create or replace function admin_adjust_team(p_pin text, p_team_id text, p_delta int) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -367,7 +379,7 @@ end $$;
 drop function if exists admin_refund_winner(text); -- 이전 버전의 함수
 
 revoke execute on function
-  _check_pin(text), _promote_next(), join_team(text), raise_hand(text, int),
+  _check_pin(text), _promote_next(), get_state(), join_team(text), raise_hand(text, int),
   admin_verify(text), admin_open_round(text), admin_close_round(text), admin_restart_round(text),
   admin_mark_wrong(text), admin_mark_correct(text),
   admin_set_max_raises(text, int), admin_refund_team(text, text), admin_adjust_team(text, text, int), admin_remove_team(text, text),
@@ -375,7 +387,7 @@ revoke execute on function
 from public, anon, authenticated;
 
 grant execute on function
-  join_team(text), raise_hand(text, int),
+  get_state(), join_team(text), raise_hand(text, int),
   admin_verify(text), admin_open_round(text), admin_close_round(text), admin_restart_round(text),
   admin_mark_wrong(text), admin_mark_correct(text),
   admin_set_max_raises(text, int), admin_refund_team(text, text), admin_adjust_team(text, text, int), admin_remove_team(text, text),
