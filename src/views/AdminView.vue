@@ -241,7 +241,27 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
           <li v-for="t in rows" :key="t.id" :class="{ won: t.id === answering?.teamId }">
             <span class="name">{{ t.name }}</span>
             <span class="muted">사용 {{ t.used }}</span>
-            <strong class="left">남음 {{ t.remaining }}</strong>
+            <span class="adjust">
+              <button
+                class="step"
+                type="button"
+                :disabled="t.remaining <= 0"
+                :aria-label="`${t.name} 남은 횟수 1 줄이기`"
+                @click="run(game.adjustTeam(t.id, -1))"
+              >
+                −
+              </button>
+              <strong class="left">남음 {{ t.remaining }}</strong>
+              <button
+                class="step"
+                type="button"
+                :disabled="t.remaining >= maxValue"
+                :aria-label="`${t.name} 남은 횟수 1 늘리기`"
+                @click="run(game.adjustTeam(t.id, 1))"
+              >
+                +
+              </button>
+            </span>
             <button
               class="x"
               type="button"
@@ -491,6 +511,23 @@ h2 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.adjust {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.step {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--primary-strong);
+  font-weight: 800;
+  line-height: 1;
+}
+.step:disabled {
+  opacity: 0.35;
 }
 .left {
   color: var(--primary-strong);

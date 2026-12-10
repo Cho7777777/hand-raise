@@ -252,6 +252,19 @@ export function refundTeam(state: GameState, teamId: string): GameState {
   }
 }
 
+/**
+ * 한 팀의 남은 횟수를 delta 만큼 조정합니다. 남은 횟수는 0 이상 팀당 총 횟수 이하로 제한됩니다.
+ * (총 횟수보다 더 주려면 팀당 총 횟수를 올립니다.) 변화가 없으면 같은 상태를 돌려줍니다.
+ */
+export function adjustTeam(state: GameState, teamId: string, delta: number): GameState {
+  const team = state.teams[teamId]
+  if (!team || !Number.isFinite(delta)) return state
+  const current = remainingOf(state, teamId)
+  const target = Math.min(state.maxRaises, Math.max(0, current + Math.trunc(delta)))
+  if (target === current) return state
+  return { ...state, teams: { ...state.teams, [teamId]: { ...team, used: state.maxRaises - target } } }
+}
+
 export function removeTeam(state: GameState, teamId: string): GameState {
   if (!state.teams[teamId]) return state
   const teams = { ...state.teams }

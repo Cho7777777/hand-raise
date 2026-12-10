@@ -270,6 +270,26 @@ describe('횟수 조정·관리', () => {
     expect(await used('a')).toBe(0)
   })
 
+  it('팀별 남은 횟수 조정은 PIN 이 필요하고 0 ~ 총 횟수 범위로 제한된다', async () => {
+    await join('A', 'B')
+    await rpc(db, `admin_set_max_raises('4321', 3)`)
+    expect(await rpc(db, `admin_adjust_team('0000', 'a', -1)`)).toEqual({ ok: false, reason: 'bad-pin' })
+    await rpc(db, `admin_adjust_team('4321', 'a', -1)`)
+    expect(await used('a')).toBe(1)
+    expect(await used('b')).toBe(0)
+    await rpc(db, `admin_adjust_team('4321', 'a', -9)`)
+    expect(await used('a')).toBe(3) // 남은 0
+    await rpc(db, `admin_adjust_team('4321', 'a', 9)`)
+    expect(await used('a')).toBe(0) // 총 횟수까지만
+    await rpc(db, `admin_adjust_team('4321', 'a', null)`)
+    expect(await used('a')).toBe(0)
+    // 총 횟수를 줄여 used 가 max 를 넘은 팀: 늘리면 정상 계산
+    await rpc(db, `admin_adjust_team('4321', 'a', -3)`)
+    await rpc(db, `admin_set_max_raises('4321', 1)`)
+    await rpc(db, `admin_adjust_team('4321', 'a', 1)`)
+    expect(await used('a')).toBe(0)
+  })
+
   it('다시 시작하면 차감된 횟수가 모두 되돌려지고 줄이 비워진 채 같은 문제가 다시 열린다', async () => {
     await join('A', 'B', 'C')
     await open()

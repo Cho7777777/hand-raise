@@ -94,6 +94,8 @@ export function useGame() {
     setMaxRaises: (value: number) => adminCall((pin) => backend.admin.setMaxRaises(pin, value)),
     markWrong: () => adminCall(backend.admin.markWrong),
     markCorrect: () => adminCall(backend.admin.markCorrect),
+    adjustTeam: (teamId: string, delta: number) =>
+      adminCall((pin) => backend.admin.adjustTeam(pin, teamId, delta)),
     refundTeam: (teamId: string) => adminCall((pin) => backend.admin.refundTeam(pin, teamId)),
     removeTeam: (teamId: string) => adminCall((pin) => backend.admin.removeTeam(pin, teamId)),
     resetUsage: () => adminCall(backend.admin.resetUsage),

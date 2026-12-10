@@ -161,6 +161,8 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       markCorrect: (pin) => adminCall('admin_mark_correct', { p_pin: pin }),
       setMaxRaises: (pin, value) => adminCall('admin_set_max_raises', { p_pin: pin, p_value: value }),
       refundTeam: (pin, teamId) => adminCall('admin_refund_team', { p_pin: pin, p_team_id: teamId }),
+      adjustTeam: (pin, teamId, delta) =>
+        adminCall('admin_adjust_team', { p_pin: pin, p_team_id: teamId, p_delta: delta }),
       removeTeam: (pin, teamId) => adminCall('admin_remove_team', { p_pin: pin, p_team_id: teamId }),
       resetUsage: (pin) => adminCall('admin_reset_usage', { p_pin: pin }),
       resetAll: (pin) => adminCall('admin_reset_all', { p_pin: pin }),

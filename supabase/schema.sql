@@ -208,6 +208,24 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- 한 팀의 남은 횟수를 p_delta 만큼 조정. 남은 횟수는 0 이상 max_raises 이하로 제한됩니다.
+create or replace function admin_adjust_team(p_pin text, p_team_id text, p_delta int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v text;
+  g game%rowtype;
+begin
+  v := _check_pin(p_pin);
+  if v is not null then return jsonb_build_object('ok', false, 'reason', v); end if;
+  select * into g from game where id = 1 for update;
+  update teams t
+     set used = g.max_raises - least(g.max_raises, greatest(0, greatest(0, g.max_raises - t.used) + coalesce(p_delta, 0)))
+   where t.id = p_team_id
+     and greatest(0, g.max_raises - t.used)
+         <> least(g.max_raises, greatest(0, greatest(0, g.max_raises - t.used) + coalesce(p_delta, 0)));
+  return jsonb_build_object('ok', true);
+end $$;
+
 -- 이번 문제 다시 시작: 차감된 횟수(복구하지 않은 것)를 모두 되돌리고 줄을 지운 뒤 다시 엽니다. 문제 번호는 유지.
 create or replace function admin_restart_round(p_pin text) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -352,7 +370,7 @@ revoke execute on function
   _check_pin(text), _promote_next(), join_team(text), raise_hand(text, int),
   admin_verify(text), admin_open_round(text), admin_close_round(text), admin_restart_round(text),
   admin_mark_wrong(text), admin_mark_correct(text),
-  admin_set_max_raises(text, int), admin_refund_team(text, text), admin_remove_team(text, text),
+  admin_set_max_raises(text, int), admin_refund_team(text, text), admin_adjust_team(text, text, int), admin_remove_team(text, text),
   admin_reset_usage(text), admin_reset_all(text)
 from public, anon, authenticated;
 
@@ -360,7 +378,7 @@ grant execute on function
   join_team(text), raise_hand(text, int),
   admin_verify(text), admin_open_round(text), admin_close_round(text), admin_restart_round(text),
   admin_mark_wrong(text), admin_mark_correct(text),
-  admin_set_max_raises(text, int), admin_refund_team(text, text), admin_remove_team(text, text),
+  admin_set_max_raises(text, int), admin_refund_team(text, text), admin_adjust_team(text, text, int), admin_remove_team(text, text),
   admin_reset_usage(text), admin_reset_all(text)
 to anon, authenticated;
 

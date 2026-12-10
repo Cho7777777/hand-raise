@@ -1,4 +1,5 @@
 import {
+  adjustTeam,
   closeRound,
   createInitialState,
   joinTeam,
@@ -89,6 +90,7 @@ export function createLocalBackend(): Backend {
       markCorrect: (pin) => admin(pin, markCorrect),
       setMaxRaises: (pin, value) => admin(pin, (s) => setMaxRaises(s, value)),
       refundTeam: (pin, teamId) => admin(pin, (s) => refundTeam(s, teamId)),
+      adjustTeam: (pin, teamId, delta) => admin(pin, (s) => adjustTeam(s, teamId, delta)),
       removeTeam: (pin, teamId) => admin(pin, (s) => removeTeam(s, teamId)),
       resetUsage: (pin) => admin(pin, resetUsage),
       resetAll: (pin) => admin(pin, (s) => createInitialState(s.maxRaises)),

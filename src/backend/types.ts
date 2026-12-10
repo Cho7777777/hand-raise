@@ -32,6 +32,8 @@ export interface Backend {
     markCorrect(pin: string): Promise<AdminResult>
     setMaxRaises(pin: string, value: number): Promise<AdminResult>
     refundTeam(pin: string, teamId: string): Promise<AdminResult>
+    /** 한 팀의 남은 횟수를 delta 만큼 조정합니다. (0 ~ 팀당 총 횟수) */
+    adjustTeam(pin: string, teamId: string, delta: number): Promise<AdminResult>
     removeTeam(pin: string, teamId: string): Promise<AdminResult>
     resetUsage(pin: string): Promise<AdminResult>
     resetAll(pin: string): Promise<AdminResult>

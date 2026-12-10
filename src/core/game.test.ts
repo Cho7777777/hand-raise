@@ -11,6 +11,7 @@ import {
   queuePosition,
   raise,
   refundTeam,
+  adjustTeam,
   restartRound,
   remainingOf,
   removeTeam,
@@ -174,6 +175,34 @@ describe('횟수 조정', () => {
     s = refundTeam(s, ids[0])
     expect(remainingOf(s, ids[0])).toBe(2)
     expect(refundTeam(s, ids[0])).toBe(s)
+  })
+})
+
+describe('팀별 횟수 조정', () => {
+  it('남은 횟수를 0 이상 총 횟수 이하로 조정하고 변화가 없으면 같은 상태를 돌려준다', () => {
+    const { state: s0, ids } = setup() // 총 2회
+    expect(adjustTeam(s0, ids[0], 1)).toBe(s0) // 이미 최대
+    let s = adjustTeam(s0, ids[0], -1)
+    expect(remainingOf(s, ids[0])).toBe(1)
+    expect(remainingOf(s, ids[1])).toBe(2) // 다른 팀은 그대로
+    s = adjustTeam(s, ids[0], -5)
+    expect(remainingOf(s, ids[0])).toBe(0)
+    expect(adjustTeam(s, ids[0], -1)).toBe(s)
+    s = adjustTeam(s, ids[0], 9)
+    expect(remainingOf(s, ids[0])).toBe(2)
+    expect(adjustTeam(s0, 'none', 1)).toBe(s0)
+  })
+
+  it('총 횟수를 줄여 남은 횟수가 0 이던 팀도 늘리면 정상 계산된다', () => {
+    const { state: s0, ids } = setup() // 총 2회
+    let s = raised(s0, [ids[0]])
+    s = markWrong(s)
+    s = openRound(s)
+    s = raised(s, [ids[0]]) // ids[0] 2회 사용
+    s = setMaxRaises(s, 1) // used 2 > max 1
+    expect(remainingOf(s, ids[0])).toBe(0)
+    s = adjustTeam(s, ids[0], 1)
+    expect(remainingOf(s, ids[0])).toBe(1)
   })
 })
 
