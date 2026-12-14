@@ -6,7 +6,7 @@
 --   * 라운드가 열려 있는 동안 팀은 한 번씩 손들 수 있고, 손든 순서대로 줄(raises)이 만들어집니다.
 --   * 가장 먼저 손든 팀이 '답변 중'이 되며 이때 횟수가 1 차감됩니다.
 --   * 관리자가 오답 처리하면 다음 순서의 팀이 '답변 중'이 되고(차감), 정답 처리하면 라운드가 끝납니다.
---   * 문제를 열면 3초 카운트다운 뒤에 시작됩니다(starts_at). 그 전에 누른 거수는 거절됩니다.
+--   * 문제를 열면 5초 카운트다운 뒤에 시작됩니다(starts_at). 그 전에 누른 거수는 거절됩니다.
 --   * 터치 대결 모드(mode = 'tap'): 정해진 시간 동안 팀원들이 화면을 연타하고, 팀 합계가 많은 순서로 줄이 정해집니다.
 --     터치는 폰에서 세어 종료 시 한 번만 서버로 보내며(submit_taps), 1인당 초당 10회까지만 인정합니다.
 --     종료 후 누구든 finalize_taps 를 부르면(서버 시간으로 확인) 한 번만 집계됩니다.
@@ -290,14 +290,14 @@ begin
 end $$;
 
 -- 다음 문제 열기. p_mode: 'raise'(거수) | 'tap'(터치 대결), p_tap_seconds: 터치 시간(3~30초).
--- 3초 카운트다운 뒤에 시작합니다.
+-- 5초 카운트다운 뒤에 시작합니다.
 create or replace function admin_open_round(p_pin text, p_mode text, p_tap_seconds int) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   v text;
   v_mode text := case when p_mode = 'tap' then 'tap' else 'raise' end;
   v_seconds int := least(30, greatest(3, coalesce(p_tap_seconds, 5)));
-  v_start timestamptz := now() + interval '3 seconds';
+  v_start timestamptz := now() + interval '5 seconds';
 begin
   v := _check_pin(p_pin);
   if v is not null then return jsonb_build_object('ok', false, 'reason', v); end if;
@@ -384,8 +384,8 @@ begin
   delete from raises where true;
   delete from tap_counts where true;
   update game
-     set round_status = 'open', starts_at = now() + interval '3 seconds',
-         ends_at = case when mode = 'tap' then now() + interval '3 seconds' + make_interval(secs => tap_seconds) end,
+     set round_status = 'open', starts_at = now() + interval '5 seconds',
+         ends_at = case when mode = 'tap' then now() + interval '5 seconds' + make_interval(secs => tap_seconds) end,
          tap_finalized = false
    where id = 1;
   return jsonb_build_object('ok', true);

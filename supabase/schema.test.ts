@@ -352,7 +352,7 @@ describe('횟수 조정·관리', () => {
     const g = (await db.query<{ wait: number; ends_at: string | null }>(
       `select extract(epoch from starts_at - now())::float8 as wait, ends_at from game`,
     )).rows[0]
-    expect(g.wait).toBeGreaterThan(2)
+    expect(g.wait).toBeGreaterThan(4)
     expect(g.ends_at).toBeNull()
     expect(await rpc(db, `raise_hand('a', 1)`)).toEqual({ ok: false, reason: 'not-started' })
     await go()
@@ -526,7 +526,7 @@ describe('터치 대결', () => {
               extract(epoch from ends_at - starts_at)::float8 as len from game`,
     )).rows[0]
     expect(g).toMatchObject({ tap_finalized: false, len: 5 })
-    expect(g.wait).toBeGreaterThan(2)
+    expect(g.wait).toBeGreaterThan(4)
   })
 
   it('get_state 에 모드·시간·서버 시각·팀 합계가 들어 있고, 기기별 기록은 읽을 수 없다', async () => {

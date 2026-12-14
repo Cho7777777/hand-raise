@@ -320,7 +320,7 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
           </button>
         </div>
         <p class="muted">
-          문제를 열면 3초 카운트다운 뒤에 시작돼요. 거수는 누른 순서, 터치 대결은 팀 합계 터치 수 순서로 줄이 만들어지고,
+          문제를 열면 5초 카운트다운 뒤에 시작돼요. 거수는 누른 순서, 터치 대결은 팀 합계 터치 수 순서로 줄이 만들어지고,
           첫 팀부터 답변해요. 정답이면 종료, 오답이면 다음 팀으로 넘어가요.
         </p>
       </section>
