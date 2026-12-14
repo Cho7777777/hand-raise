@@ -2,6 +2,7 @@ import {
   adjustTeam,
   closeRound,
   createInitialState,
+  finalizeTaps,
   joinTeam,
   normalizeGame,
   openRound,
@@ -13,12 +14,16 @@ import {
   removeTeam,
   resetUsage,
   setMaxRaises,
+  submitTaps,
   type GameState,
+  type TapLedger,
   type RaiseResult,
 } from '../core/game'
+import { getDeviceId } from './device'
 import type { AdminResult, Backend, JoinResult } from './types'
 
 const KEY = 'hand-raise:local-game'
+const TAP_KEY = 'hand-raise:local-taps'
 const DEMO_PIN = (import.meta.env.VITE_ADMIN_PIN as string | undefined)?.trim() || '0000'
 
 /**
@@ -48,6 +53,17 @@ export function createLocalBackend(): Backend {
   }
   const current = () => read() ?? createInitialState()
 
+  const readTaps = (): TapLedger => {
+    try {
+      const text = localStorage.getItem(TAP_KEY)
+      return text ? (JSON.parse(text) as TapLedger) : { roundId: 0, devices: {} }
+    } catch {
+      return { roundId: 0, devices: {} }
+    }
+  }
+  const writeTaps = (ledger: TapLedger) => localStorage.setItem(TAP_KEY, JSON.stringify(ledger))
+  const deviceId = getDeviceId()
+
   const admin = async (pin: string, change?: (state: GameState) => GameState): Promise<AdminResult> => {
     if (pin !== DEMO_PIN) return { ok: false, reason: 'bad-pin' }
     if (change) write(change(current()))
@@ -73,19 +89,36 @@ export function createLocalBackend(): Backend {
       return { ok: true, teamId: joined.teamId }
     },
 
+    now: () => Date.now(),
+
     async raise(teamId, roundId): Promise<RaiseResult> {
       const game = read()
       if (!game) return { ok: false, reason: 'no-game' }
-      const next = raise(game, teamId, roundId)
+      const next = raise(game, teamId, roundId, Date.now())
       if (next.result.ok) write(next.state)
       return next.result
     },
 
+    async submitTaps(teamId, roundId, count) {
+      const game = read()
+      if (!game) return true
+      const next = submitTaps(game, readTaps(), { deviceId, teamId, roundId, count }, Date.now())
+      if (!next.failure) writeTaps(next.ledger)
+      return true
+    },
+
+    async finalizeTaps(roundId) {
+      const game = read()
+      if (!game) return
+      const next = finalizeTaps(game, readTaps(), roundId, Date.now())
+      if (next !== game) write(next)
+    },
+
     admin: {
       verify: (pin) => admin(pin),
-      openRound: (pin) => admin(pin, openRound),
+      openRound: (pin, options) => admin(pin, (s) => openRound(s, options, Date.now())),
       closeRound: (pin) => admin(pin, closeRound),
-      restartRound: (pin) => admin(pin, restartRound),
+      restartRound: (pin) => admin(pin, (s) => restartRound(s, Date.now())),
       markWrong: (pin) => admin(pin, markWrong),
       markCorrect: (pin) => admin(pin, markCorrect),
       setMaxRaises: (pin, value) => admin(pin, (s) => setMaxRaises(s, value)),

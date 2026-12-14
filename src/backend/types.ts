@@ -1,4 +1,4 @@
-import type { GameState, RaiseResult } from '../core/game'
+import type { GameState, OpenRoundOptions, RaiseResult } from '../core/game'
 
 export type JoinFailure = 'empty-name' | 'too-many-teams' | 'error'
 export type JoinResult = { ok: true; teamId: string } | { ok: false; reason: JoinFailure }
@@ -17,12 +17,22 @@ export interface Backend {
   onConnection(onChange: (connected: boolean) => void): () => void
 
   join(name: string): Promise<JoinResult>
+  /** 서버 기준 현재 시각(ms). 카운트다운·터치 시간 표시에 씁니다. */
+  now(): number
+
   /** 네트워크 오류는 예외로 던집니다. */
   raise(teamId: string, roundId: number): Promise<RaiseResult>
+  /**
+   * 터치 대결: 이 기기의 누적 터치 수를 보냅니다. 예외를 던지지 않습니다.
+   * 서버가 받았거나 확정적으로 거절했으면 true, 네트워크 오류라 다시 보내 볼 만하면 false.
+   */
+  submitTaps(teamId: string, roundId: number, count: number): Promise<boolean>
+  /** 터치 대결 집계 요청. 종료 + 여유 시간이 지난 뒤 처음 한 번만 효과가 있습니다. */
+  finalizeTaps(roundId: number): Promise<void>
 
   readonly admin: {
     verify(pin: string): Promise<AdminResult>
-    openRound(pin: string): Promise<AdminResult>
+    openRound(pin: string, options: OpenRoundOptions): Promise<AdminResult>
     closeRound(pin: string): Promise<AdminResult>
     /** 이번 문제 다시 시작: 차감된 횟수를 되돌리고 줄을 지운 뒤 다시 엽니다. */
     restartRound(pin: string): Promise<AdminResult>

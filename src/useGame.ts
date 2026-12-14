@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { getBackend, type AdminResult } from './backend'
-import type { GameState } from './core/game'
+import type { GameState, OpenRoundOptions } from './core/game'
 
 const PIN_KEY = 'hand-raise:admin-pin'
 
@@ -8,6 +8,8 @@ const state = shallowRef<GameState | null>(null)
 const loaded = ref(false)
 const connected = ref(false)
 const adminUnlocked = ref(false)
+/** 서버 기준 현재 시각. 카운트다운·남은 시간 표시를 위해 0.1초마다 갱신합니다. */
+const now = ref(Date.now())
 let adminPin = ''
 let started = false
 
@@ -22,6 +24,10 @@ function start() {
   backend.onConnection((value) => {
     connected.value = value
   })
+  now.value = backend.now()
+  setInterval(() => {
+    now.value = backend.now()
+  }, 100)
 }
 
 function storePin(pin: string | null) {
@@ -76,6 +82,7 @@ export function useGame() {
     state,
     loaded,
     connected,
+    now,
     isDemo: backend.kind === 'local',
     teams: computed(() =>
       Object.entries(state.value?.teams ?? {}).map(([id, team]) => ({ id, ...team })),
@@ -83,12 +90,14 @@ export function useGame() {
 
     join: (name: string) => backend.join(name),
     raise: (teamId: string, roundId: number) => backend.raise(teamId, roundId),
+    submitTaps: (teamId: string, roundId: number, count: number) => backend.submitTaps(teamId, roundId, count),
+    finalizeTaps: (roundId: number) => backend.finalizeTaps(roundId),
 
     adminUnlocked,
     unlockAdmin,
     restoreAdmin,
     lockAdmin,
-    openRound: () => adminCall(backend.admin.openRound),
+    openRound: (options: OpenRoundOptions) => adminCall((pin) => backend.admin.openRound(pin, options)),
     restartRound: () => adminCall(backend.admin.restartRound),
     closeRound: () => adminCall(backend.admin.closeRound),
     setMaxRaises: (value: number) => adminCall((pin) => backend.admin.setMaxRaises(pin, value)),

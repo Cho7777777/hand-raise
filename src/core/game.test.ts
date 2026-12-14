@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  COUNTDOWN_MS,
+  finalizeTaps,
+  roundTiming,
+  submitTaps,
+  TAP_GRACE_MS,
+  type TapLedger,
   answeringEntry,
   closeRound,
   createInitialState,
@@ -7,12 +13,12 @@ import {
   markCorrect,
   markWrong,
   normalizeGame,
-  openRound,
+  openRound as openRoundAt,
   queuePosition,
-  raise,
+  raise as raiseAt,
   refundTeam,
   adjustTeam,
-  restartRound,
+  restartRound as restartRoundAt,
   remainingOf,
   removeTeam,
   resetUsage,
@@ -20,6 +26,13 @@ import {
   teamIdOf,
   type GameState,
 } from './game'
+
+/** 테스트 기준 시각. 문제는 T0 에 열리고 카운트다운이 끝난 START 부터 손들 수 있습니다. */
+const T0 = 1_000_000
+const START = T0 + COUNTDOWN_MS
+const openRound = (state: GameState) => openRoundAt(state, { mode: 'raise', tapSeconds: 5 }, T0)
+const raise = (state: GameState, teamId: string, roundId: number) => raiseAt(state, teamId, roundId, START)
+const restartRound = (state: GameState) => restartRoundAt(state, T0)
 
 function setup(maxRaises = 2, names = ['A팀', 'B팀', 'C팀']): { state: GameState; ids: string[] } {
   let state = createInitialState(maxRaises)
@@ -214,7 +227,7 @@ describe('다시 시작', () => {
     s = refundTeam(s, ids[0]) // 이미 복구한 건 두 번 되돌리지 않는다
     const r = restartRound(s)
     expect(r.entries).toEqual([])
-    expect(r.round).toEqual({ id: s.round.id, status: 'open' })
+    expect(r.round).toMatchObject({ id: s.round.id, status: 'open' })
     expect(remainingOf(r, ids[0])).toBe(2)
     expect(remainingOf(r, ids[1])).toBe(2)
   })
@@ -270,7 +283,7 @@ describe('DB 값 보정', () => {
     const n = normalizeGame({ maxRaises: 4, round: { id: 2, status: 'open' } })!
     expect(n.teams).toEqual({})
     expect(n.entries).toEqual([])
-    expect(n.round).toEqual({ id: 2, status: 'open' })
+    expect(n.round).toMatchObject({ id: 2, status: 'open', mode: 'raise', startsAt: null, tapFinalized: false })
     expect(n.maxRaises).toBe(4)
   })
 
@@ -279,8 +292,93 @@ describe('DB 값 보정', () => {
       entries: [{ teamId: 'a', status: '???' }, { nope: 1 }, { teamId: 'b', status: 'wrong', refunded: true }],
     })!
     expect(n.entries).toEqual([
-      { teamId: 'a', status: 'queued', refunded: false },
-      { teamId: 'b', status: 'wrong', refunded: true },
+      { teamId: 'a', status: 'queued', refunded: false, taps: null },
+      { teamId: 'b', status: 'wrong', refunded: true, taps: null },
     ])
+  })
+})
+
+describe('카운트다운', () => {
+  it('카운트다운 동안에는 손들 수 없고 끝나면 손들 수 있다', () => {
+    const { state: s0, ids } = setup()
+    const s = openRound(s0)
+    expect(roundTiming(s.round, T0)).toBe('countdown')
+    expect(raiseAt(s, ids[0], s.round.id, START - 1).result).toEqual({ ok: false, reason: 'not-started' })
+    expect(roundTiming(s.round, START)).toBe('running')
+    expect(raiseAt(s, ids[0], s.round.id, START).result).toMatchObject({ ok: true })
+  })
+
+  it('다시 시작하면 카운트다운부터 다시 진행된다', () => {
+    const { state: s0, ids } = setup()
+    const s = raised(s0, [ids[0]])
+    const later = START + 60_000
+    const r = restartRoundAt(s, later)
+    expect(r.round.startsAt).toBe(later + COUNTDOWN_MS)
+    expect(roundTiming(r.round, later + 1)).toBe('countdown')
+  })
+})
+
+describe('터치 대결', () => {
+  const openTap = (state: GameState, seconds = 5) => openRoundAt(state, { mode: 'tap', tapSeconds: seconds }, T0)
+  const empty: TapLedger = { roundId: 0, devices: {} }
+  const END = START + 5_000
+  function tap(state: GameState, ledger: TapLedger, deviceId: string, teamId: string, count: number, at = END) {
+    const r = submitTaps(state, ledger, { deviceId, teamId, roundId: state.round.id, count }, at)
+    return r.ledger
+  }
+
+  it('팀 합계 순서로 줄을 정하고 1순위만 차감한다', () => {
+    const { state: s0, ids } = setup()
+    const s = openTap(s0)
+    expect(raiseAt(s, ids[0], s.round.id, START).result).toEqual({ ok: false, reason: 'tap-mode' })
+    let l = tap(s, empty, 'device-a1', ids[0], 20)
+    l = tap(s, l, 'device-a2', ids[0], 10)
+    l = tap(s, l, 'device-b1', ids[1], 45)
+    l = tap(s, l, 'device-a1', ids[0], 5) // 누적값: 작아진 값은 무시
+    expect(roundTiming(s.round, END)).toBe('tallying')
+    expect(finalizeTaps(s, l, s.round.id, END)).toBe(s) // 여유 시간 전
+    const f = finalizeTaps(s, l, s.round.id, END + TAP_GRACE_MS)
+    expect(roundTiming(f.round, END + TAP_GRACE_MS)).toBe('decided')
+    expect(f.entries.map((e) => [e.teamId, e.status, e.taps])).toEqual([
+      [ids[1], 'answering', 45],
+      [ids[0], 'queued', 30],
+    ])
+    expect(remainingOf(f, ids[1])).toBe(1)
+    expect(remainingOf(f, ids[0])).toBe(2)
+    expect(finalizeTaps(f, l, f.round.id, END + 9_999)).toBe(f) // 한 번만
+  })
+
+  it('1인당 초당 10회를 넘는 값은 잘리고 시간 밖의 값은 거절된다', () => {
+    const { state: s0, ids } = setup()
+    const s = openTap(s0)
+    expect(submitTaps(s, empty, { deviceId: 'device-a1', teamId: ids[0], roundId: 1, count: 5 }, T0).failure).toBe(
+      'out-of-time',
+    )
+    const l = tap(s, empty, 'device-a1', ids[0], 999, START + 1000) // 1초 경과 → 10 + 여유 10
+    expect(l.devices['device-a1'].count).toBe(20)
+    const l2 = tap(s, l, 'device-a1', ids[0], 999, END + 1000) // 끝난 뒤 여유 시간 안: 최대 50
+    expect(l2.devices['device-a1'].count).toBe(50)
+    expect(submitTaps(s, l2, { deviceId: 'device-a1', teamId: ids[0], roundId: 1, count: 60 }, END + TAP_GRACE_MS + 1).failure).toBe(
+      'out-of-time',
+    )
+  })
+
+  it('팀당 기기는 12대까지만 인정하고 0회 팀은 줄에 넣지 않는다', () => {
+    const { state: s0, ids } = setup()
+    const s = openTap(s0)
+    let l = empty
+    for (let i = 0; i < 12; i++) l = tap(s, l, `device-${i}0000`, ids[0], 1)
+    expect(submitTaps(s, l, { deviceId: 'device-new00', teamId: ids[0], roundId: 1, count: 1 }, END).failure).toBe('team-full')
+    const f = finalizeTaps(s, l, s.round.id, END + TAP_GRACE_MS)
+    expect(f.entries.map((e) => e.teamId)).toEqual([ids[0]])
+  })
+
+  it('합계가 같으면 먼저 그 합계에 도달한 팀이 앞선다', () => {
+    const { state: s0, ids } = setup()
+    const s = openTap(s0)
+    let l = tap(s, empty, 'device-b1', ids[1], 10, END - 2000)
+    l = tap(s, l, 'device-a1', ids[0], 10, END - 1000)
+    const f = finalizeTaps(s, l, s.round.id, END + TAP_GRACE_MS)
+    expect(f.entries.map((e) => e.teamId)).toEqual([ids[1], ids[0]])
   })
 })

@@ -3,10 +3,13 @@ import QRCode from 'qrcode'
 import { computed, onMounted, ref } from 'vue'
 import AppSlogan from '../components/AppSlogan.vue'
 import RaiseDots from '../components/RaiseDots.vue'
-import { answeringEntry, queuedEntries, remainingOf } from '../core/game'
+import { answeringEntry, queuedEntries, remainingOf, roundTiming } from '../core/game'
+import { useAutoFinalize } from '../useAutoFinalize'
 import { useGame } from '../useGame'
 
-const { state, loaded, teams, isDemo } = useGame()
+const { state, loaded, teams, isDemo, now } = useGame()
+// 터치 대결이 끝나면 바로 집계를 요청합니다.
+useAutoFinalize(0, 0)
 
 // 참가자는 해시 없이 기본 주소로 들어오면 됩니다.
 const joinUrl = `${location.origin}${location.pathname}`
@@ -23,18 +26,32 @@ const round = computed(() => state.value?.round ?? null)
 const nameOf = (teamId: string) => state.value?.teams[teamId]?.name ?? ''
 const answering = computed(() => (state.value ? answeringEntry(state.value) : null))
 const answeringName = computed(() => (answering.value ? nameOf(answering.value.teamId) : ''))
+const isTap = computed(() => round.value?.mode === 'tap')
+const timing = computed(() => (round.value ? roundTiming(round.value, now.value) : 'closed'))
+const countdownLeft = computed(() =>
+  round.value?.startsAt ? Math.max(1, Math.ceil((round.value.startsAt - now.value) / 1000)) : 0,
+)
+const tapLeft = computed(() =>
+  round.value?.endsAt ? Math.max(0, Math.ceil((round.value.endsAt - now.value) / 1000)) : 0,
+)
+const tapsLabel = (taps: number | null | undefined) => (typeof taps === 'number' ? `${taps}회` : '')
 const correctName = computed(() => {
   const entry = state.value?.entries.find((e) => e.status === 'correct')
   return entry ? nameOf(entry.teamId) : ''
 })
 /** 다음 차례로 대기 중인 팀들 (손든 순서). */
 const upcoming = computed(() =>
-  state.value ? queuedEntries(state.value).map((e) => nameOf(e.teamId)) : [],
+  state.value ? queuedEntries(state.value).map((e) => ({ name: nameOf(e.teamId), taps: e.taps })) : [],
 )
 const phase = computed(() => {
   const r = round.value
   if (!r || r.id === 0) return 'waiting'
-  if (r.status === 'open') return answering.value ? 'answering' : 'open'
+  if (r.status === 'open') {
+    if (timing.value === 'countdown') return 'countdown'
+    if (isTap.value && timing.value === 'running') return 'tapping'
+    if (isTap.value && timing.value === 'tallying') return 'tallying'
+    return answering.value ? 'answering' : 'open'
+  }
   return correctName.value ? 'correct' : 'ended'
 })
 const onPrimary = computed(() => phase.value === 'answering' || phase.value === 'correct')
@@ -62,18 +79,35 @@ const rows = computed(() =>
         </div>
       </template>
 
+      <template v-else-if="phase === 'countdown'">
+        <p class="kicker">{{ round?.id }}번 문제 · {{ isTap ? `터치 대결 ${round?.tapSeconds}초` : '거수' }}</p>
+        <h1 class="count">{{ countdownLeft }}</h1>
+      </template>
+
+      <template v-else-if="phase === 'tapping'">
+        <p class="kicker">{{ round?.id }}번 문제 · 터치 대결</p>
+        <h1 class="big">화면을 마구 누르세요!</h1>
+        <p class="count small">{{ tapLeft }}</p>
+      </template>
+
+      <template v-else-if="phase === 'tallying'">
+        <p class="kicker">{{ round?.id }}번 문제 · 터치 대결</p>
+        <h1 class="big">집계 중…</h1>
+      </template>
+
       <template v-else-if="phase === 'open'">
         <p class="kicker">{{ round?.id }}번 문제</p>
-        <h1 class="big">지금 손을 드세요!</h1>
+        <h1 class="big">{{ isTap ? '순서에 든 팀이 없어요' : '지금 손을 드세요!' }}</h1>
       </template>
 
       <template v-else-if="phase === 'answering'">
         <p class="kicker">{{ round?.id }}번 문제 · 답변할 차례</p>
         <h1 class="big winner">{{ answeringName }}</h1>
+        <p v-if="isTap && answering?.taps" class="winner-taps">{{ tapsLabel(answering.taps) }}</p>
         <p v-if="upcoming.length" class="next">
           <span class="next-label">다음 순서</span>
-          <span v-for="(name, i) in upcoming.slice(0, 4)" :key="name" class="next-item">
-            {{ i + 1 }}. {{ name }}
+          <span v-for="(u, i) in upcoming.slice(0, 4)" :key="u.name" class="next-item">
+            {{ i + 1 }}. {{ u.name }}<template v-if="isTap"> · {{ tapsLabel(u.taps) }}</template>
           </span>
           <span v-if="upcoming.length > 4" class="next-item">외 {{ upcoming.length - 4 }}팀</span>
         </p>
@@ -183,6 +217,21 @@ h1 {
   background: rgba(255, 255, 255, 0.2);
 }
 
+.count {
+  font-size: min(40vh, 320px);
+  font-weight: 900;
+  line-height: 1;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+.count.small {
+  font-size: min(20vh, 160px);
+}
+.winner-taps {
+  font-size: clamp(20px, 3.4vh, 36px);
+  font-weight: 800;
+  opacity: 0.9;
+}
 .qr-wrap {
   margin-top: 8px;
   padding: 20px;

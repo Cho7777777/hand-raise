@@ -1,12 +1,53 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { AdminResult } from '../backend'
 import AppSlogan from '../components/AppSlogan.vue'
-import { answeringEntry, MAX_RAISES_LIMIT, remainingOf, type EntryStatus } from '../core/game'
+import {
+  answeringEntry,
+  clampTapSeconds,
+  DEFAULT_TAP_SECONDS,
+  MAX_RAISES_LIMIT,
+  remainingOf,
+  roundTiming,
+  TAP_SECONDS_MAX,
+  TAP_SECONDS_MIN,
+  type EntryStatus,
+  type RoundMode,
+} from '../core/game'
+import { useAutoFinalize } from '../useAutoFinalize'
 import { useGame } from '../useGame'
 
 const game = useGame()
-const { state, loaded, connected, teams, isDemo, adminUnlocked: unlocked } = game
+const { state, loaded, connected, teams, isDemo, now, adminUnlocked: unlocked } = game
+// 터치 대결이 끝나면 바로 집계를 요청합니다.
+useAutoFinalize(0, 0)
+
+// 다음 문제 방식. 새로고침해도 유지되도록 이 브라우저에 저장합니다.
+const NEXT_KEY = 'hand-raise:admin-next'
+function loadNext(): { mode: RoundMode; tapSeconds: number } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NEXT_KEY) ?? '{}') as { mode?: unknown; tapSeconds?: unknown }
+    return {
+      mode: raw.mode === 'tap' ? 'tap' : 'raise',
+      tapSeconds: clampTapSeconds(typeof raw.tapSeconds === 'number' ? raw.tapSeconds : DEFAULT_TAP_SECONDS),
+    }
+  } catch {
+    return { mode: 'raise', tapSeconds: DEFAULT_TAP_SECONDS }
+  }
+}
+const saved = loadNext()
+const nextMode = ref<RoundMode>(saved.mode)
+const nextTapSeconds = ref(saved.tapSeconds)
+watch([nextMode, nextTapSeconds], () => {
+  try {
+    localStorage.setItem(NEXT_KEY, JSON.stringify({ mode: nextMode.value, tapSeconds: nextTapSeconds.value }))
+  } catch {
+    /* 저장이 안 되면 기본값으로 시작합니다. */
+  }
+})
+function changeTapSeconds(next: number) {
+  nextTapSeconds.value = clampTapSeconds(next)
+}
 
 const pinInput = ref('')
 const pinError = ref('')
@@ -53,6 +94,30 @@ async function run(action: Promise<AdminResult>) {
 
 const round = computed(() => state.value?.round ?? null)
 const isOpen = computed(() => round.value?.status === 'open')
+const isTap = computed(() => round.value?.mode === 'tap')
+const timing = computed(() => (round.value ? roundTiming(round.value, now.value) : 'closed'))
+const countdownLeft = computed(() =>
+  round.value?.startsAt ? Math.max(1, Math.ceil((round.value.startsAt - now.value) / 1000)) : 0,
+)
+const tapLeft = computed(() =>
+  round.value?.endsAt ? Math.max(0, Math.ceil((round.value.endsAt - now.value) / 1000)) : 0,
+)
+const stateLabel = computed(() => {
+  const r = round.value
+  if (!r?.id) return '대기 중'
+  if (!isOpen.value) return `${r.id}번 문제 종료`
+  const kind = isTap.value ? '터치 대결' : '거수'
+  switch (timing.value) {
+    case 'countdown':
+      return `${r.id}번 ${kind} · ${countdownLeft.value}초 뒤 시작`
+    case 'running':
+      return isTap.value ? `${r.id}번 터치 대결 · ${tapLeft.value}초 남음` : `${r.id}번 문제 진행 중`
+    case 'tallying':
+      return `${r.id}번 터치 대결 · 집계 중`
+    default:
+      return `${r.id}번 ${kind} 진행 중`
+  }
+})
 const nameOf = (teamId: string) => state.value?.teams[teamId]?.name ?? ''
 const answering = computed(() => (state.value ? answeringEntry(state.value) : null))
 const answeringName = computed(() => (answering.value ? nameOf(answering.value.teamId) : ''))
@@ -75,7 +140,9 @@ const order = computed(() => {
       name: nameOf(e.teamId),
       status: e.status,
       index: index + 1,
-      label: e.status === 'queued' ? `${wait}번째 대기` : ENTRY_LABEL[e.status],
+      label:
+        (e.status === 'queued' ? `${wait}번째 대기` : ENTRY_LABEL[e.status]) +
+        (e.taps !== null ? ` · ${e.taps}회` : ''),
       canRefund: e.status === 'answering' || e.status === 'wrong' || e.status === 'correct',
       refunded: e.refunded,
     }
@@ -103,7 +170,7 @@ function applyMaxInput() {
 function openNext() {
   const inProgress = isOpen.value && order.value.length > 0
   if (inProgress && !confirm('진행 중인 문제가 있어요. 지금의 답변 순서가 지워지고 다음 문제가 시작돼요. 계속할까요?')) return
-  void run(game.openRound())
+  void run(game.openRound({ mode: nextMode.value, tapSeconds: nextTapSeconds.value }))
 }
 
 /** 잘못 눌렀거나 시작 전에 눌린 경우: 차감된 횟수를 되돌리고 이번 문제를 다시 시작합니다. */
@@ -151,9 +218,7 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
       <section class="card">
         <div class="head">
           <h2>진행</h2>
-          <span class="state" :class="{ live: isOpen }">
-            {{ isOpen ? `${round?.id}번 문제 진행 중` : round?.id ? `${round.id}번 문제 종료` : '대기 중' }}
-          </span>
+          <span class="state" :class="{ live: isOpen }">{{ stateLabel }}</span>
         </div>
 
         <!-- 답변 중인 팀과 정답·오답 처리 -->
@@ -165,6 +230,16 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
             <button class="btn danger" type="button" @click="run(game.markWrong())">오답 · 다음 팀</button>
           </div>
         </div>
+        <p v-else-if="isOpen && timing === 'countdown'" class="muted waiting">
+          카운트다운 중이에요. {{ countdownLeft }}초 뒤에 {{ isTap ? '연타' : '거수' }}가 시작돼요.
+        </p>
+        <p v-else-if="isOpen && isTap && timing === 'running'" class="muted waiting">
+          팀원들이 연타하는 중이에요. {{ tapLeft }}초 남았어요.
+        </p>
+        <p v-else-if="isOpen && isTap && timing === 'tallying'" class="muted waiting">집계 중… 잠시만요.</p>
+        <p v-else-if="isOpen && isTap" class="muted waiting">
+          아무 팀도 순서에 들지 못했어요. 다시 시작하거나 다음 문제를 열어 주세요.
+        </p>
         <p v-else-if="isOpen" class="muted waiting">
           아직 손든 팀이 없어요. 오답으로 모두 넘어간 경우에도 다시 손들 수 있어요.
         </p>
@@ -187,6 +262,52 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
           </li>
         </ol>
 
+        <div class="next-mode">
+          <span class="muted">다음 문제 방식</span>
+          <div class="segment" role="radiogroup" aria-label="다음 문제 방식">
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="nextMode === 'raise'"
+              :class="{ on: nextMode === 'raise' }"
+              @click="nextMode = 'raise'"
+            >
+              ✋ 거수
+            </button>
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="nextMode === 'tap'"
+              :class="{ on: nextMode === 'tap' }"
+              @click="nextMode = 'tap'"
+            >
+              👆 터치 대결
+            </button>
+          </div>
+          <div v-if="nextMode === 'tap'" class="seconds">
+            <span class="muted">터치 시간</span>
+            <button
+              class="step"
+              type="button"
+              :disabled="nextTapSeconds <= TAP_SECONDS_MIN"
+              aria-label="터치 시간 1초 줄이기"
+              @click="changeTapSeconds(nextTapSeconds - 1)"
+            >
+              −
+            </button>
+            <strong>{{ nextTapSeconds }}초</strong>
+            <button
+              class="step"
+              type="button"
+              :disabled="nextTapSeconds >= TAP_SECONDS_MAX"
+              aria-label="터치 시간 1초 늘리기"
+              @click="changeTapSeconds(nextTapSeconds + 1)"
+            >
+              +
+            </button>
+          </div>
+        </div>
+
         <div class="actions">
           <button class="btn" type="button" @click="openNext()">
             {{ (round?.id ?? 0) + 1 }}번 문제 열기
@@ -198,7 +319,10 @@ function confirmThen(message: string, action: () => Promise<AdminResult>) {
             다시 시작
           </button>
         </div>
-        <p class="muted">문제를 열면 거수가 시작돼요. 손든 순서대로 줄이 만들어지고, 첫 팀부터 답변해요. 정답이면 종료, 오답이면 다음 팀으로 넘어가요.</p>
+        <p class="muted">
+          문제를 열면 3초 카운트다운 뒤에 시작돼요. 거수는 누른 순서, 터치 대결은 팀 합계 터치 수 순서로 줄이 만들어지고,
+          첫 팀부터 답변해요. 정답이면 종료, 오답이면 다음 팀으로 넘어가요.
+        </p>
       </section>
 
       <!-- 횟수 -->
@@ -511,6 +635,44 @@ h2 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.next-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.segment {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--primary-faint);
+}
+.segment button {
+  height: 40px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-sub);
+  font-weight: 700;
+}
+.segment button.on {
+  background: #fff;
+  color: var(--primary-strong);
+  box-shadow: 0 1px 4px rgba(20, 20, 43, 0.12);
+}
+.seconds {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.seconds .step {
+  background: var(--primary-faint);
+}
+.seconds strong {
+  min-width: 40px;
+  text-align: center;
 }
 .adjust {
   display: inline-flex;

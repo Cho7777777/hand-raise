@@ -6,6 +6,10 @@
 --   * 라운드가 열려 있는 동안 팀은 한 번씩 손들 수 있고, 손든 순서대로 줄(raises)이 만들어집니다.
 --   * 가장 먼저 손든 팀이 '답변 중'이 되며 이때 횟수가 1 차감됩니다.
 --   * 관리자가 오답 처리하면 다음 순서의 팀이 '답변 중'이 되고(차감), 정답 처리하면 라운드가 끝납니다.
+--   * 문제를 열면 3초 카운트다운 뒤에 시작됩니다(starts_at). 그 전에 누른 거수는 거절됩니다.
+--   * 터치 대결 모드(mode = 'tap'): 정해진 시간 동안 팀원들이 화면을 연타하고, 팀 합계가 많은 순서로 줄이 정해집니다.
+--     터치는 폰에서 세어 종료 시 한 번만 서버로 보내며(submit_taps), 1인당 초당 10회까지만 인정합니다.
+--     종료 후 누구든 finalize_taps 를 부르면(서버 시간으로 확인) 한 번만 집계됩니다.
 --
 -- 보안 모델
 --   * 테이블은 누구나 "읽기"만 가능하고, 쓰기는 아래 함수(RPC)로만 가능합니다.
@@ -25,6 +29,17 @@ insert into game (id) values (1) on conflict (id) do nothing;
 -- 이전 버전에서 쓰던 열 (줄(raises) 테이블로 대체됨)
 alter table game drop column if exists winner_team_id;
 alter table game drop column if exists refunded;
+-- 카운트다운·터치 대결 (이번 라운드 설정)
+alter table game add column if not exists mode text not null default 'raise';
+alter table game add column if not exists tap_seconds int not null default 5;
+alter table game add column if not exists starts_at timestamptz;
+alter table game add column if not exists ends_at timestamptz;
+alter table game add column if not exists tap_finalized boolean not null default false;
+do $$
+begin
+  alter table game add constraint game_mode_check check (mode in ('raise', 'tap'));
+exception when duplicate_object then null;
+end $$;
 
 create table if not exists teams (
   id text primary key check (char_length(id) between 1 and 40),
@@ -39,6 +54,20 @@ create table if not exists raises (
   status text not null check (status in ('answering', 'queued', 'wrong', 'correct', 'skipped')),
   refunded boolean not null default false
 );
+
+-- 터치 대결 결과(팀 합계). 거수 모드에서는 null.
+alter table raises add column if not exists taps int;
+
+-- 터치 대결 중 기기별 누적 터치 수. 화면에는 공개하지 않고(정책 없음) 집계에만 씁니다.
+create table if not exists tap_counts (
+  round_id int not null,
+  device_id text not null check (char_length(device_id) between 8 and 64),
+  team_id text not null references teams (id) on delete cascade,
+  count int not null default 0 check (count >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (round_id, device_id)
+);
+create index if not exists tap_counts_team on tap_counts (round_id, team_id);
 
 create table if not exists game_secret (
   id int primary key default 1 check (id = 1),
@@ -55,6 +84,7 @@ alter table game enable row level security;
 alter table teams enable row level security;
 alter table raises enable row level security;
 alter table game_secret enable row level security;
+alter table tap_counts enable row level security;
 
 drop policy if exists "game readable" on game;
 create policy "game readable" on game for select to anon, authenticated using (true);
@@ -64,7 +94,7 @@ drop policy if exists "raises readable" on raises;
 create policy "raises readable" on raises for select to anon, authenticated using (true);
 -- game_secret 에는 정책이 없으므로 anon 은 읽을 수도 쓸 수도 없습니다.
 
-revoke all on game, teams, raises, game_secret from anon, authenticated;
+revoke all on game, teams, raises, game_secret, tap_counts from anon, authenticated;
 grant select on game, teams, raises to anon, authenticated;
 
 -- ───────────── 내부 함수 ─────────────
@@ -159,6 +189,12 @@ begin
   if g.round_id <> p_round_id then
     return jsonb_build_object('ok', false, 'reason', 'stale-round');
   end if;
+  if g.mode = 'tap' then
+    return jsonb_build_object('ok', false, 'reason', 'tap-mode');
+  end if;
+  if g.starts_at is not null and now() < g.starts_at then
+    return jsonb_build_object('ok', false, 'reason', 'not-started');
+  end if;
   if exists (select 1 from raises where team_id = p_team_id) then
     return jsonb_build_object('ok', false, 'reason', 'already-raised');
   end if;
@@ -175,6 +211,73 @@ begin
   return jsonb_build_object('ok', true, 'answering', v_answering);
 end $$;
 
+-- 터치 대결: 기기별 누적 터치 수를 보냅니다. (종료 시 한 번. 실패하면 폰이 몇 번 다시 보냅니다)
+-- 게임 행을 잠그지 않아 동시에 많이 들어와도 서로 기다리지 않습니다.
+-- 인정 한도: 1인당 초당 10회(경과 시간 기준, 여유 10회), 팀당 기기 12대.
+create or replace function submit_taps(p_device_id text, p_team_id text, p_round_id int, p_count int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  g game%rowtype;
+  v_elapsed numeric;
+  v_cap int;
+  v_count int;
+begin
+  select * into g from game where id = 1;
+  if g.mode <> 'tap' or g.round_status <> 'open' or g.round_id <> p_round_id or g.tap_finalized then
+    return jsonb_build_object('ok', false, 'reason', 'closed');
+  end if;
+  if g.starts_at is null or now() < g.starts_at or now() > g.ends_at + interval '3 seconds' then
+    return jsonb_build_object('ok', false, 'reason', 'out-of-time');
+  end if;
+  if p_device_id is null or char_length(p_device_id) not between 8 and 64
+     or not exists (select 1 from teams where id = p_team_id) then
+    return jsonb_build_object('ok', false, 'reason', 'bad-request');
+  end if;
+  v_elapsed := extract(epoch from (least(now(), g.ends_at) - g.starts_at));
+  v_cap := least(g.tap_seconds * 10, ceil(v_elapsed * 10)::int + 10);
+  v_count := least(greatest(coalesce(p_count, 0), 0), v_cap);
+
+  if not exists (select 1 from tap_counts where round_id = p_round_id and device_id = p_device_id)
+     and (select count(*) from tap_counts where round_id = p_round_id and team_id = p_team_id) >= 12 then
+    return jsonb_build_object('ok', false, 'reason', 'team-full');
+  end if;
+  insert into tap_counts as c (round_id, device_id, team_id, count)
+  values (p_round_id, p_device_id, p_team_id, v_count)
+  on conflict (round_id, device_id) do update
+    set count = greatest(c.count, excluded.count),
+        updated_at = case when excluded.count > c.count then now() else c.updated_at end;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- 터치 대결 집계: 종료(+3초 여유) 후 한 번만 실행됩니다. 누가 불러도 같은 결과이므로 PIN 이 필요 없습니다.
+-- 팀 합계가 많은 순서(같으면 먼저 그 합계에 도달한 팀)로 줄을 만들고 1순위를 답변 중으로 올립니다.
+create or replace function finalize_taps(p_round_id int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  g game%rowtype;
+begin
+  select * into g from game where id = 1 for update;
+  if g.mode <> 'tap' or g.round_status <> 'open' or g.round_id <> p_round_id or g.tap_finalized then
+    return jsonb_build_object('ok', true, 'done', g.tap_finalized);
+  end if;
+  if g.ends_at is null or now() < g.ends_at + interval '3 seconds' then
+    return jsonb_build_object('ok', false, 'reason', 'too-early');
+  end if;
+  insert into raises (team_id, status, taps)
+  select team_id, 'queued', total
+    from (
+      select c.team_id, sum(c.count)::int as total, max(c.updated_at) as last_at
+        from tap_counts c
+       where c.round_id = p_round_id
+       group by c.team_id
+    ) t
+   where total > 0
+   order by total desc, last_at asc, team_id asc;
+  update game set tap_finalized = true where id = 1;
+  perform _promote_next();
+  return jsonb_build_object('ok', true, 'done', true);
+end $$;
+
 -- ───────────── 관리자 함수 (모두 PIN 필요) ─────────────
 
 create or replace function admin_verify(p_pin text) returns jsonb
@@ -186,17 +289,35 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
-create or replace function admin_open_round(p_pin text) returns jsonb
+-- 다음 문제 열기. p_mode: 'raise'(거수) | 'tap'(터치 대결), p_tap_seconds: 터치 시간(3~30초).
+-- 3초 카운트다운 뒤에 시작합니다.
+create or replace function admin_open_round(p_pin text, p_mode text, p_tap_seconds int) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare v text;
+declare
+  v text;
+  v_mode text := case when p_mode = 'tap' then 'tap' else 'raise' end;
+  v_seconds int := least(30, greatest(3, coalesce(p_tap_seconds, 5)));
+  v_start timestamptz := now() + interval '3 seconds';
 begin
   v := _check_pin(p_pin);
   if v is not null then return jsonb_build_object('ok', false, 'reason', v); end if;
   perform 1 from game where id = 1 for update;
   delete from raises where true;
-  update game set round_id = round_id + 1, round_status = 'open' where id = 1;
+  delete from tap_counts where true;
+  update game
+     set round_id = round_id + 1, round_status = 'open', mode = v_mode, tap_seconds = v_seconds,
+         starts_at = v_start,
+         ends_at = case when v_mode = 'tap' then v_start + make_interval(secs => v_seconds) end,
+         tap_finalized = false
+   where id = 1;
   return jsonb_build_object('ok', true);
 end $$;
+
+-- 이전 버전 화면용 (거수 모드로 엽니다)
+create or replace function admin_open_round(p_pin text) returns jsonb
+language sql security definer set search_path = public as $$
+  select admin_open_round(p_pin, 'raise', 5)
+$$;
 
 create or replace function admin_close_round(p_pin text) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -212,10 +333,15 @@ end $$;
 create or replace function get_state() returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
-    'game', (select jsonb_build_object('max_raises', max_raises, 'round_id', round_id, 'round_status', round_status)
+    'game', (select jsonb_build_object(
+                 'max_raises', max_raises, 'round_id', round_id, 'round_status', round_status,
+                 'mode', mode, 'tap_seconds', tap_seconds, 'tap_finalized', tap_finalized,
+                 'starts_at', (extract(epoch from starts_at) * 1000)::bigint,
+                 'ends_at', (extract(epoch from ends_at) * 1000)::bigint)
                from game where id = 1),
+    'server_now', (extract(epoch from clock_timestamp()) * 1000)::bigint,
     'teams', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'used', used)) from teams), '[]'::jsonb),
-    'raises', coalesce((select jsonb_agg(jsonb_build_object('team_id', team_id, 'status', status, 'refunded', refunded)
+    'raises', coalesce((select jsonb_agg(jsonb_build_object('team_id', team_id, 'status', status, 'refunded', refunded, 'taps', taps)
                                          order by id) from raises), '[]'::jsonb)
   )
 $$;
@@ -256,7 +382,12 @@ begin
         and r.status in ('answering', 'wrong', 'correct')
    );
   delete from raises where true;
-  update game set round_status = 'open' where id = 1;
+  delete from tap_counts where true;
+  update game
+     set round_status = 'open', starts_at = now() + interval '3 seconds',
+         ends_at = case when mode = 'tap' then now() + interval '3 seconds' + make_interval(secs => tap_seconds) end,
+         tap_finalized = false
+   where id = 1;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -355,6 +486,7 @@ begin
   v := _check_pin(p_pin);
   if v is not null then return jsonb_build_object('ok', false, 'reason', v); end if;
   delete from raises where true;
+  delete from tap_counts where true;
   update teams set used = 0 where true;
   update game set round_id = 0, round_status = 'closed' where id = 1;
   return jsonb_build_object('ok', true);
@@ -368,6 +500,7 @@ begin
   v := _check_pin(p_pin);
   if v is not null then return jsonb_build_object('ok', false, 'reason', v); end if;
   delete from raises where true;
+  delete from tap_counts where true;
   delete from teams where true;
   update game set round_id = 0, round_status = 'closed' where id = 1;
   return jsonb_build_object('ok', true);
@@ -380,7 +513,8 @@ drop function if exists admin_refund_winner(text); -- 이전 버전의 함수
 
 revoke execute on function
   _check_pin(text), _promote_next(), get_state(), join_team(text), raise_hand(text, int),
-  admin_verify(text), admin_open_round(text), admin_close_round(text), admin_restart_round(text),
+  submit_taps(text, text, int, int), finalize_taps(int),
+  admin_verify(text), admin_open_round(text), admin_open_round(text, text, int), admin_close_round(text), admin_restart_round(text),
   admin_mark_wrong(text), admin_mark_correct(text),
   admin_set_max_raises(text, int), admin_refund_team(text, text), admin_adjust_team(text, text, int), admin_remove_team(text, text),
   admin_reset_usage(text), admin_reset_all(text)
@@ -388,7 +522,8 @@ from public, anon, authenticated;
 
 grant execute on function
   get_state(), join_team(text), raise_hand(text, int),
-  admin_verify(text), admin_open_round(text), admin_close_round(text), admin_restart_round(text),
+  submit_taps(text, text, int, int), finalize_taps(int),
+  admin_verify(text), admin_open_round(text), admin_open_round(text, text, int), admin_close_round(text), admin_restart_round(text),
   admin_mark_wrong(text), admin_mark_correct(text),
   admin_set_max_raises(text, int), admin_refund_team(text, text), admin_adjust_team(text, text, int), admin_remove_team(text, text),
   admin_reset_usage(text), admin_reset_all(text)

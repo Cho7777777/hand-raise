@@ -51,7 +51,27 @@ const queue = async () =>
 async function join(...names: string[]) {
   for (const n of names) await rpc(db, `join_team('${n}')`)
 }
-const open = () => rpc(db, `admin_open_round('4321')`)
+/** 카운트다운을 건너뛰어 바로 시작된 상태로 만듭니다. (터치 대결이면 지금부터 tap_seconds 동안) */
+async function go() {
+  await db.exec(`update game set starts_at = now() - interval '10 milliseconds',
+    ends_at = case when mode = 'tap' then now() - interval '10 milliseconds' + make_interval(secs => tap_seconds) end`)
+}
+/** 터치 대결이 거의 끝나 가는 상태(1초 남음)로 만듭니다. 그동안 충분히 연타했다고 볼 수 있습니다. */
+async function lateTaps() {
+  await db.exec(`update game set starts_at = now() - make_interval(secs => tap_seconds - 1),
+    ends_at = now() + interval '1 second'`)
+}
+/** 터치 대결 시간을 (여유 시간까지) 끝난 상태로 만듭니다. */
+async function endTaps() {
+  await db.exec(`update game set starts_at = now() - make_interval(secs => tap_seconds + 3),
+    ends_at = now() - interval '4 seconds'`)
+}
+/** 문제를 열고 카운트다운을 건너뜁니다. */
+async function open(mode = 'raise', seconds = 5) {
+  const r = await rpc(db, `admin_open_round('4321', '${mode}', ${seconds})`)
+  await go()
+  return r
+}
 
 describe('팀 참가', () => {
   it('같은 이름(대소문자·공백 차이)은 같은 팀으로 합쳐진다', async () => {
@@ -282,7 +302,7 @@ describe('횟수 조정·관리', () => {
     expect(s.game).toMatchObject({ round_id: 1, round_status: 'open' })
     expect(s.teams.map((t) => t.id).sort()).toEqual(['a', 'b'])
     expect(s.teams.find((t) => t.id === 'b')?.used).toBe(1)
-    expect(s.raises).toEqual([{ team_id: 'b', status: 'answering', refunded: false }])
+    expect(s.raises).toEqual([{ team_id: 'b', status: 'answering', refunded: false, taps: null }])
     expect(JSON.stringify(s)).not.toContain('pin')
   })
 
@@ -321,7 +341,22 @@ describe('횟수 조정·관리', () => {
     expect(await used('b')).toBe(0)
     expect((await db.query(`select 1 from raises`)).rows).toHaveLength(0)
     expect(await state()).toMatchObject({ round_id: 1, round_status: 'open' })
+    expect(await rpc(db, `raise_hand('c', 1)`)).toEqual({ ok: false, reason: 'not-started' }) // 다시 카운트다운
+    await go()
     expect(await rpc(db, `raise_hand('c', 1)`)).toMatchObject({ ok: true, answering: true })
+  })
+
+  it('문제를 열면 카운트다운 동안에는 손들 수 없다', async () => {
+    await join('A')
+    expect(await rpc(db, `admin_open_round('4321', 'raise', 5)`)).toEqual({ ok: true })
+    const g = (await db.query<{ wait: number; ends_at: string | null }>(
+      `select extract(epoch from starts_at - now())::float8 as wait, ends_at from game`,
+    )).rows[0]
+    expect(g.wait).toBeGreaterThan(2)
+    expect(g.ends_at).toBeNull()
+    expect(await rpc(db, `raise_hand('a', 1)`)).toEqual({ ok: false, reason: 'not-started' })
+    await go()
+    expect(await rpc(db, `raise_hand('a', 1)`)).toMatchObject({ ok: true })
   })
 
   it('정답으로 끝난 문제도 다시 시작하면 열리고, 시작 전이면 아무 일도 없다', async () => {
@@ -405,5 +440,115 @@ describe('이전 버전에서 다시 실행(마이그레이션)', () => {
     expect(fn.rows).toHaveLength(0)
     const r = await old.query<{ r: Json }>(`select admin_open_round('my-pin') as r`)
     expect(r.rows[0].r).toEqual({ ok: true })
+  })
+})
+
+describe('터치 대결', () => {
+  const taps = (device: string, team: string, count: number, round = 1) =>
+    rpc(db, `submit_taps('${device}', '${team}', ${round}, ${count})`)
+  const finalize = (round = 1) => rpc(db, `finalize_taps(${round})`)
+  const tapsOf = async () =>
+    (await db.query<{ q: string }>(`select team_id || ':' || status || ':' || taps as q from raises order by id`)).rows.map(
+      (r) => r.q,
+    )
+
+  it('팀 합계가 많은 순서로 줄이 정해지고 1순위만 차감된다', async () => {
+    await join('A', 'B', 'C')
+    await open('tap', 5)
+    await lateTaps()
+    expect(await taps('device-a1', 'a', 20)).toEqual({ ok: true })
+    await taps('device-a2', 'a', 10)
+    await taps('device-b1', 'b', 45)
+    await taps('device-a1', 'a', 15) // 줄어든 값은 무시 (누적값이라 큰 값만 인정)
+    expect(await rpc(db, `raise_hand('a', 1)`)).toEqual({ ok: false, reason: 'tap-mode' })
+    expect(await finalize()).toEqual({ ok: false, reason: 'too-early' })
+    await endTaps()
+    expect(await finalize()).toEqual({ ok: true, done: true })
+    expect(await finalize()).toEqual({ ok: true, done: true }) // 두 번째부터는 아무 일도 없음
+    expect(await tapsOf()).toEqual(['b:answering:45', 'a:queued:30']) // C 는 0 회라 줄에 없음
+    expect(await used('b')).toBe(1)
+    expect(await used('a')).toBe(0)
+    await rpc(db, `admin_mark_wrong('4321')`)
+    expect(await tapsOf()).toEqual(['b:wrong:45', 'a:answering:30'])
+  })
+
+  it('1인당 초당 10회를 넘는 값은 잘리고, 시간 밖이나 다른 라운드의 값은 거절된다', async () => {
+    await join('A')
+    await rpc(db, `admin_open_round('4321', 'tap', 5)`)
+    expect(await taps('device-a1', 'a', 5)).toEqual({ ok: false, reason: 'out-of-time' }) // 카운트다운 중
+    await go()
+    await taps('device-a1', 'a', 999) // 막 시작: 경과 0초 → 여유 10회까지만
+    expect((await db.query<{ count: number }>(`select count from tap_counts`)).rows[0].count).toBeLessThanOrEqual(11)
+    expect(await taps('device-a1', 'a', 5, 2)).toEqual({ ok: false, reason: 'closed' })
+    expect(await taps('short', 'a', 5)).toEqual({ ok: false, reason: 'bad-request' })
+    expect(await taps('device-x1', 'nope', 5)).toEqual({ ok: false, reason: 'bad-request' })
+    await endTaps()
+    await taps('device-a1', 'a', 999) // 끝난 뒤(여유 시간 밖)
+    expect(await taps('device-a1', 'a', 999)).toEqual({ ok: false, reason: 'out-of-time' })
+    // 총량은 tap_seconds * 10 을 넘지 못한다
+    await db.exec(`update game set ends_at = now() + interval '1 second', starts_at = now() - interval '20 seconds'`)
+    await taps('device-a1', 'a', 999)
+    expect((await db.query<{ count: number }>(`select count from tap_counts`)).rows[0].count).toBe(50)
+  })
+
+  it('팀당 기기는 12대까지만 인정한다', async () => {
+    await join('A')
+    await open('tap', 5)
+    for (let i = 0; i < 12; i++) expect(await taps(`device-${i}0000`, 'a', 1)).toEqual({ ok: true })
+    expect(await taps('device-new00', 'a', 1)).toEqual({ ok: false, reason: 'team-full' })
+    expect(await taps('device-00000', 'a', 3)).toEqual({ ok: true }) // 이미 등록된 기기는 계속 보낼 수 있음
+  })
+
+  it('합계가 같으면 먼저 그 합계에 도달한 팀이 앞선다', async () => {
+    await join('A', 'B')
+    await open('tap', 5)
+    await taps('device-b1', 'b', 10)
+    await db.exec(`update tap_counts set updated_at = now() - interval '1 second'`)
+    await taps('device-a1', 'a', 10)
+    await endTaps()
+    await finalize()
+    expect(await tapsOf()).toEqual(['b:answering:10', 'a:queued:10'])
+  })
+
+  it('다시 시작하면 터치 기록이 지워지고 카운트다운부터 다시 진행된다', async () => {
+    await join('A')
+    await open('tap', 5)
+    await taps('device-a1', 'a', 10)
+    await endTaps()
+    await finalize()
+    expect(await used('a')).toBe(1)
+    await rpc(db, `admin_restart_round('4321')`)
+    expect(await used('a')).toBe(0)
+    expect((await db.query(`select 1 from tap_counts`)).rows).toHaveLength(0)
+    expect((await db.query(`select 1 from raises`)).rows).toHaveLength(0)
+    const g = (await db.query<{ wait: number; tap_finalized: boolean; len: number }>(
+      `select extract(epoch from starts_at - now())::float8 as wait, tap_finalized,
+              extract(epoch from ends_at - starts_at)::float8 as len from game`,
+    )).rows[0]
+    expect(g).toMatchObject({ tap_finalized: false, len: 5 })
+    expect(g.wait).toBeGreaterThan(2)
+  })
+
+  it('get_state 에 모드·시간·서버 시각·팀 합계가 들어 있고, 기기별 기록은 읽을 수 없다', async () => {
+    await join('A')
+    await open('tap', 7)
+    await taps('device-a1', 'a', 10)
+    await endTaps()
+    await finalize()
+    const s = (await rpc(db, `get_state()`)) as any
+    expect(s.game).toMatchObject({ mode: 'tap', tap_seconds: 7, tap_finalized: true })
+    expect(typeof s.game.starts_at).toBe('number')
+    expect(Math.abs(s.server_now - Date.now())).toBeLessThan(5000)
+    expect(s.raises[0]).toMatchObject({ team_id: 'a', taps: 10 })
+    await db.exec('set role anon')
+    await expect(db.query('select * from tap_counts')).rejects.toThrow()
+    await db.exec('reset role')
+  })
+
+  it('터치 시간은 3~30초로 제한된다', async () => {
+    await rpc(db, `admin_open_round('4321', 'tap', 100)`)
+    expect((await db.query<{ tap_seconds: number }>(`select tap_seconds from game`)).rows[0].tap_seconds).toBe(30)
+    await rpc(db, `admin_open_round('4321', 'tap', 1)`)
+    expect((await db.query<{ tap_seconds: number }>(`select tap_seconds from game`)).rows[0].tap_seconds).toBe(3)
   })
 })
