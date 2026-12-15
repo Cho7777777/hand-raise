@@ -80,14 +80,14 @@ const rows = computed(() =>
       </template>
 
       <template v-else-if="phase === 'countdown'">
-        <p class="kicker">{{ round?.id }}번 문제 · {{ isTap ? `터치 대결 ${round?.tapSeconds}초` : '거수' }}</p>
-        <h1 class="count">{{ countdownLeft }}</h1>
+        <p class="kicker">{{ round?.id }}번 문제</p>
+        <h1 class="timer"><span class="timer-num">{{ countdownLeft }}</span>초 뒤 시작</h1>
       </template>
 
       <template v-else-if="phase === 'tapping'">
         <p class="kicker">{{ round?.id }}번 문제 · 터치 대결</p>
         <h1 class="big">화면을 마구 누르세요!</h1>
-        <p class="count small">{{ tapLeft }}</p>
+        <p class="timer small"><span class="timer-num">{{ tapLeft }}</span>초 남음</p>
       </template>
 
       <template v-else-if="phase === 'tallying'">
@@ -176,7 +176,7 @@ header {
   gap: 16px;
 }
 .kicker {
-  font-size: clamp(18px, 2.4vw, 28px);
+  font-size: clamp(22px, 3vw, 36px);
   font-weight: 700;
   color: var(--primary-strong);
 }
@@ -217,15 +217,28 @@ h1 {
   background: rgba(255, 255, 255, 0.2);
 }
 
-.count {
-  font-size: min(40vh, 320px);
+/* 카운트다운·남은 시간: "5초 뒤 시작" (숫자를 가장 크게) */
+.timer {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.15em;
+  font-size: clamp(44px, 7vw, 110px);
   font-weight: 900;
   line-height: 1;
   color: var(--primary);
+  white-space: nowrap;
+}
+.timer-num {
+  font-size: min(38vh, 3.4em);
+  line-height: 0.9;
   font-variant-numeric: tabular-nums;
 }
-.count.small {
-  font-size: min(20vh, 160px);
+.timer.small {
+  font-size: clamp(32px, 4.6vw, 72px);
+}
+.timer.small .timer-num {
+  font-size: min(22vh, 2.6em);
 }
 .winner-taps {
   font-size: clamp(20px, 3.4vh, 36px);
