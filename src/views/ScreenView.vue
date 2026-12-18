@@ -71,7 +71,6 @@ const rows = computed(() =>
 
     <section v-if="loaded" class="stage">
       <template v-if="phase === 'waiting'">
-        <p class="kicker">오늘의 거수 퀴즈</p>
         <h1>QR 코드를 찍고 팀 이름을 입력해 주세요</h1>
         <div class="qr-wrap">
           <img v-if="qr" :src="qr" alt="참가 QR 코드" />
